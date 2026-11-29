@@ -1,12 +1,12 @@
 <?php
 
-use App\Http\Controllers\AuthController;
+use App\Http\Controllers\Api\V1\AssistantController;
 use App\Http\Controllers\Api\V1\AuthController as V1AuthController;
 use App\Http\Controllers\Api\V1\CategoryController;
 use App\Http\Controllers\Api\V1\ListingController;
 use App\Http\Controllers\Api\V1\LocationController;
 use App\Http\Controllers\Api\V1\SellerListingController;
-use Illuminate\Http\Request;
+use App\Http\Controllers\AuthController;
 use Illuminate\Support\Facades\Route;
 
 Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:registration');
@@ -21,6 +21,8 @@ Route::prefix('v1')->group(function (): void {
     Route::get('/listings', [ListingController::class, 'index']);
     Route::get('/listings/{listing}', [ListingController::class, 'show']);
     Route::get('/locations', [LocationController::class, 'index']);
+    Route::post('/assistant/chat', [AssistantController::class, 'chat'])
+        ->middleware('throttle:assistant');
 
     Route::prefix('auth')->group(function (): void {
         Route::post('/register', [V1AuthController::class, 'register'])
