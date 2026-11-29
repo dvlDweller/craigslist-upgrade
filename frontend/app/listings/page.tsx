@@ -1,4 +1,5 @@
 import MainContainer from "@/components/layout/main-container";
+import AssistantChat from "@/components/assistant/assistant-chat";
 import CategoryBrowser from "@/components/listings/category-browser";
 import ListingFilters from "@/components/listings/listing-filters";
 import ListingGrid from "@/components/listings/listing-grid";
@@ -133,6 +134,8 @@ export default async function ListingsPage({
         </aside>
 
         <div className="space-y-8 lg:col-span-3">
+          <AssistantChat />
+
           {listingsError ? (
             <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center">
               <h2 className="font-semibold text-red-800">

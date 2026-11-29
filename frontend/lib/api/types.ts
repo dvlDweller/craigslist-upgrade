@@ -93,3 +93,38 @@ export interface PaginatedResponse<T> {
 export interface ApiResponse<T> {
   data: T;
 }
+
+export interface AssistantAppliedFilters {
+  q: string | null;
+  category: string | null;
+  municipality: string | null;
+  barangay: string | null;
+  min_price: number | null;
+  max_price: number | null;
+  price_type: "fixed" | "free" | "contact" | null;
+  sort: "newest" | "price_asc" | "price_desc";
+}
+
+export interface AssistantChatRequest {
+  message: string;
+  context?: {
+    category?: string;
+    municipality?: string;
+    barangay?: string;
+    sort?: "newest" | "price_asc" | "price_desc";
+  };
+}
+
+export interface AssistantChatResponse {
+  data: {
+    reply: string;
+    listings: Listing[];
+    applied_filters: AssistantAppliedFilters;
+    fallback: boolean;
+    meta: {
+      total: number;
+      per_page: number;
+      current_page: number;
+    };
+  };
+}
