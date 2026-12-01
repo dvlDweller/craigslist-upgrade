@@ -131,6 +131,9 @@ export default function AssistantChat() {
     startWidth: number;
     startHeight: number;
   } | null>(null);
+  const persistPreferenceRef = useRef(false);
+  const requestCounterRef = useRef(0);
+  const activeRequestIdRef = useRef<number | null>(null);
 
   const displaySize = isFullscreen
     ? {
@@ -150,7 +153,19 @@ export default function AssistantChat() {
     }, 0);
   }
 
+  function resetConversation() {
+    activeRequestIdRef.current = null;
+    setLoading(false);
+    setMessages([{ role: "assistant", text: INITIAL_MESSAGE }]);
+    setListings([]);
+    setFilters(null);
+    setFallback(false);
+    setError(null);
+    setLatestAssistantReply("");
+  }
+
   function resetSize() {
+    persistPreferenceRef.current = false;
     setPreferredSize(ASSISTANT_DEFAULT_SIZE);
 
     if (isFullscreen) {
@@ -199,6 +214,7 @@ export default function AssistantChat() {
       startHeight: preferredSize.height,
     };
 
+    persistPreferenceRef.current = true;
     setIsResizing(true);
   }
 
@@ -223,6 +239,8 @@ export default function AssistantChat() {
 
   useEffect(() => {
     if (typeof window === "undefined" || isMobile || isFullscreen) return;
+
+    if (!persistPreferenceRef.current) return;
 
     try {
       window.localStorage.setItem(
@@ -348,6 +366,9 @@ export default function AssistantChat() {
       return;
     }
 
+    const requestId = ++requestCounterRef.current;
+    activeRequestIdRef.current = requestId;
+
     setError(null);
     setMessages((current) => [...current, { role: "user", text: trimmed }]);
     setMessage("");
@@ -357,6 +378,10 @@ export default function AssistantChat() {
       const response: AssistantChatResponse = await sendAssistantMessage({
         message: trimmed,
       });
+
+      if (activeRequestIdRef.current !== requestId) {
+        return;
+      }
 
       const reply = response.data.reply;
 
@@ -369,6 +394,10 @@ export default function AssistantChat() {
       setFilters(response.data.applied_filters);
       setFallback(response.data.fallback);
     } catch (caught) {
+      if (activeRequestIdRef.current !== requestId) {
+        return;
+      }
+
       const apiError = caught instanceof ApiError ? caught : null;
 
       let userMessage = "Something went wrong. Please try again later.";
@@ -396,10 +425,12 @@ export default function AssistantChat() {
       setFilters(null);
       setFallback(true);
     } finally {
-      setLoading(false);
-      window.setTimeout(() => {
-        textareaRef.current?.focus();
-      }, 0);
+      if (activeRequestIdRef.current === requestId) {
+        setLoading(false);
+        window.setTimeout(() => {
+          textareaRef.current?.focus();
+        }, 0);
+      }
     }
   }
 
@@ -419,6 +450,18 @@ export default function AssistantChat() {
     axis: "width" | "height",
     event: React.KeyboardEvent<HTMLDivElement>,
   ) {
+    const isResizeKey =
+      event.key === "ArrowLeft" ||
+      event.key === "ArrowRight" ||
+      event.key === "ArrowUp" ||
+      event.key === "ArrowDown" ||
+      event.key === "Home" ||
+      event.key === "End";
+
+    if (!isResizeKey) return;
+
+    persistPreferenceRef.current = true;
+
     let widthDelta = 0;
     let heightDelta = 0;
 
@@ -586,6 +629,13 @@ export default function AssistantChat() {
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={resetConversation}
+                  className="rounded-lg px-2 py-1 text-xs font-medium text-gray-600 transition hover:bg-gray-100"
+                >
+                  New chat
+                </button>
                 <button
                   type="button"
                   onClick={resetSize}
