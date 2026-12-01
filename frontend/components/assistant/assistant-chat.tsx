@@ -520,8 +520,8 @@ export default function AssistantChat() {
   const drawerClassName = isMobile
     ? "fixed inset-0 z-50 flex flex-col bg-white"
     : isFullscreen
-      ? "fixed inset-4 z-50 flex flex-col rounded-2xl bg-white shadow-2xl"
-      : "fixed bottom-5 right-5 z-50 flex flex-col rounded-2xl bg-white shadow-2xl";
+      ? "fixed inset-4 z-50 flex flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl"
+      : "fixed bottom-5 right-5 z-50 flex flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl";
 
   const drawerStyle = isMobile || isFullscreen
     ? undefined
@@ -540,7 +540,7 @@ export default function AssistantChat() {
         onClick={openChat}
         aria-label={`Open ${ASSISTANT_NAME}`}
         aria-expanded={isOpen}
-        className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-full bg-orange-600 px-5 py-3 text-sm font-semibold text-white shadow-lg transition hover:bg-orange-700 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2"
+        className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-full bg-orange-600 px-5 py-3 text-sm font-semibold text-white shadow-xl transition hover:-translate-y-0.5 hover:bg-orange-700 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2"
       >
         <svg
           aria-hidden="true"
@@ -564,7 +564,7 @@ export default function AssistantChat() {
           <button
             type="button"
             aria-label="Close assistant overlay"
-            className="fixed inset-0 z-40 bg-black/40"
+            className="fixed inset-0 z-40 bg-gray-900/30 backdrop-blur-[1px]"
             onClick={closeChat}
           />
 
@@ -616,46 +616,72 @@ export default function AssistantChat() {
               </>
             )}
 
-            <header className="flex items-start justify-between gap-3 border-b border-gray-200 px-4 py-4">
-              <div>
+            <header className="flex items-start justify-between gap-3 border-b border-gray-100 px-5 py-4">
+              <div className="min-w-0">
                 <h2
                   id="assistant-title"
-                  className="text-lg font-semibold text-gray-900"
+                  className="text-base font-semibold tracking-tight text-gray-900"
                 >
                   {ASSISTANT_NAME}
                 </h2>
-                <p className="mt-1 text-sm text-gray-500">
+                <p className="mt-0.5 text-xs text-gray-500">
                   Find items in your local marketplace
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   onClick={resetConversation}
-                  className="rounded-lg px-2 py-1 text-xs font-medium text-gray-600 transition hover:bg-gray-100"
+                  className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
                   New chat
                 </button>
                 <button
                   type="button"
                   onClick={resetSize}
-                  className="rounded-lg px-2 py-1 text-xs font-medium text-gray-600 transition hover:bg-gray-100"
+                  title="Reset size"
+                  className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-500 transition hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
                   Reset size
                 </button>
                 <button
                   type="button"
                   onClick={toggleFullscreen}
-                  className="rounded-lg px-2 py-1 text-xs font-medium text-gray-600 transition hover:bg-gray-100"
+                  title={isFullscreen ? "Restore size" : "Expand"}
                   aria-label={isFullscreen ? "Restore assistant size" : "Expand assistant"}
+                  className="rounded-lg p-2 text-gray-500 transition hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
-                  {isFullscreen ? "Restore" : "Expand"}
+                  <svg
+                    aria-hidden="true"
+                    className="h-4 w-4"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    {isFullscreen ? (
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M9 9V4H4m11 5h5V4m-5 11v5h5m-11-5H4v5"
+                      />
+                    ) : (
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M4 8V4h4m8 0h4v4m0 8v4h-4m-8 0H4v-4"
+                      />
+                    )}
+                  </svg>
                 </button>
                 <button
+                  ref={closeButtonRef}
                   type="button"
                   onClick={closeChat}
+                  title="Minimize"
                   aria-label={`Minimize ${ASSISTANT_NAME}`}
-                  className="rounded-lg p-2 text-gray-600 transition hover:bg-gray-100"
+                  className="rounded-lg p-2 text-gray-500 transition hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
                   <svg
                     aria-hidden="true"
@@ -677,7 +703,7 @@ export default function AssistantChat() {
 
             <div
               ref={conversationRef}
-              className="flex-1 space-y-3 overflow-y-auto px-4 py-4"
+              className="flex-1 space-y-4 overflow-y-auto px-5 py-5"
             >
               {messages.map((item, index) => (
                 <AssistantMessage
@@ -688,7 +714,7 @@ export default function AssistantChat() {
               ))}
 
               {loading && (
-                <div className="flex items-center gap-2 text-sm text-gray-500">
+                <div className="flex items-center gap-2 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-500">
                   <span className="h-2 w-2 animate-bounce rounded-full bg-orange-500" />
                   <span className="h-2 w-2 animate-bounce rounded-full bg-orange-500 [animation-delay:120ms]" />
                   <span className="h-2 w-2 animate-bounce rounded-full bg-orange-500 [animation-delay:240ms]" />
@@ -699,7 +725,7 @@ export default function AssistantChat() {
               {filters && <AssistantFilters filters={filters} />}
 
               {listings.length > 0 && (
-                <div className="space-y-3">
+                <div className="space-y-4">
                   {listings.map((listing) => (
                     <ListingCard key={listing.id} listing={listing} />
                   ))}
@@ -709,19 +735,22 @@ export default function AssistantChat() {
               {listings.length === 0 &&
                 messages.length > 1 &&
                 !loading && (
-                  <p className="text-sm text-gray-500">
+                  <p className="rounded-xl border border-dashed border-gray-200 px-4 py-3 text-sm text-gray-500">
                     No matching listings were returned.
                   </p>
                 )}
 
               {error && (
-                <p role="alert" className="text-sm text-red-700">
+                <p
+                  role="alert"
+                  className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+                >
                   {error}
                 </p>
               )}
 
               {fallback && !error && (
-                <p className="text-sm text-amber-700">
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">
                   Showing a safe fallback response.
                 </p>
               )}
@@ -733,7 +762,7 @@ export default function AssistantChat() {
                       key={prompt}
                       type="button"
                       onClick={() => applySuggestedPrompt(prompt)}
-                      className="rounded-full border border-gray-200 px-3 py-1 text-left text-xs text-gray-700 transition hover:border-orange-300 hover:text-orange-700"
+                      className="rounded-full border border-gray-200 bg-white px-3 py-1.5 text-left text-xs text-gray-700 transition hover:border-orange-300 hover:text-orange-700 focus:outline-none focus:ring-2 focus:ring-orange-500"
                     >
                       {prompt}
                     </button>
@@ -744,7 +773,7 @@ export default function AssistantChat() {
 
             <form
               onSubmit={handleSubmit}
-              className="border-t border-gray-200 px-4 py-4"
+              className="border-t border-gray-100 bg-white px-5 py-4"
             >
               <label htmlFor="assistant-message" className="sr-only">
                 Marketplace search message
@@ -758,7 +787,7 @@ export default function AssistantChat() {
                 maxLength={MAX_MESSAGE_LENGTH}
                 rows={3}
                 placeholder="Ask for listings, locations, or price ranges..."
-                className="w-full resize-none rounded-xl border border-gray-300 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                className="w-full resize-none rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-orange-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
                 disabled={loading}
               />
               <div className="mt-3 flex items-center justify-between gap-3">

@@ -8,10 +8,10 @@ export default function AssistantMessage({ role, text }: AssistantMessageProps) 
 
   return (
     <div
-      className={`max-w-[90%] rounded-2xl px-4 py-3 text-sm ${
+      className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
         isUser
           ? "ml-auto bg-orange-600 text-white"
-          : "bg-gray-100 text-gray-900"
+          : "border border-gray-200 bg-white text-gray-900"
       }`}
     >
       <p className="whitespace-pre-wrap break-words">{text}</p>

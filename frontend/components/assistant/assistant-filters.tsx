@@ -35,7 +35,7 @@ export default function AssistantFilters({
       {chips.map((chip) => (
         <span
           key={chip}
-          className="rounded-full bg-orange-50 px-3 py-1 text-xs font-medium text-orange-700"
+          className="rounded-full border border-orange-100 bg-orange-50 px-3 py-1.5 text-xs font-medium text-orange-700"
         >
           {chip}
         </span>
