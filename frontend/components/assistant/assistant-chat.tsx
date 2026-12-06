@@ -6,10 +6,12 @@ import { sendAssistantMessage } from "@/lib/api/assistant";
 import type {
   AssistantAppliedFilters,
   AssistantChatResponse,
+  AssistantConversationContext,
   Listing,
 } from "@/lib/api/types";
 import AssistantFilters from "./assistant-filters";
 import AssistantMessage from "./assistant-message";
+import AssistantSoldListingCard from "./assistant-sold-listing-card";
 import ListingCard from "@/components/listings/listing-card";
 import {
   ASSISTANT_DEFAULT_SIZE,
@@ -118,6 +120,9 @@ export default function AssistantChat() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [latestAssistantReply, setLatestAssistantReply] = useState("");
+  const [conversationContext, setConversationContext] =
+    useState<AssistantConversationContext | null>(null);
+  const [soldListings, setSoldListings] = useState<Listing[]>([]);
 
   const launcherRef = useRef<HTMLButtonElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -158,7 +163,9 @@ export default function AssistantChat() {
     setLoading(false);
     setMessages([{ role: "assistant", text: INITIAL_MESSAGE }]);
     setListings([]);
+    setSoldListings([]);
     setFilters(null);
+    setConversationContext(null);
     setFallback(false);
     setError(null);
     setLatestAssistantReply("");
@@ -377,6 +384,9 @@ export default function AssistantChat() {
     try {
       const response: AssistantChatResponse = await sendAssistantMessage({
         message: trimmed,
+        ...(conversationContext && conversationContext.pending.length > 0
+          ? { context: conversationContext }
+          : {}),
       });
 
       if (activeRequestIdRef.current !== requestId) {
@@ -384,6 +394,7 @@ export default function AssistantChat() {
       }
 
       const reply = response.data.reply;
+      const clarificationRequired = response.data.clarification.required === true;
 
       setMessages((current) => [
         ...current,
@@ -391,7 +402,13 @@ export default function AssistantChat() {
       ]);
       setLatestAssistantReply(reply);
       setListings(response.data.listings);
+      setSoldListings(response.data.sold_listings ?? []);
       setFilters(response.data.applied_filters);
+      setConversationContext(
+        clarificationRequired
+          ? response.data.conversation_context ?? null
+          : null,
+      );
       setFallback(response.data.fallback);
     } catch (caught) {
       if (activeRequestIdRef.current !== requestId) {
@@ -422,8 +439,13 @@ export default function AssistantChat() {
       ]);
       setLatestAssistantReply("I could not complete that search. Please try again.");
       setListings([]);
+      setSoldListings([]);
       setFilters(null);
       setFallback(true);
+
+      if (apiError?.status === 422) {
+        setConversationContext(null);
+      }
     } finally {
       if (activeRequestIdRef.current === requestId) {
         setLoading(false);
@@ -516,6 +538,8 @@ export default function AssistantChat() {
       updateSize(widthDelta, heightDelta);
     }
   }
+
+  const clarificationPending = conversationContext !== null;
 
   const drawerClassName = isMobile
     ? "fixed inset-0 z-50 flex flex-col bg-white"
@@ -732,7 +756,30 @@ export default function AssistantChat() {
                 </div>
               )}
 
+              {soldListings.length > 0 && (
+                <section aria-label="Sold listings" className="space-y-3">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-gray-900">
+                      Sold out
+                    </h3>
+                    <span className="text-xs text-gray-500">
+                      Recently sold — shown for reference
+                    </span>
+                  </div>
+                  <div className="space-y-4">
+                    {soldListings.map((listing) => (
+                      <AssistantSoldListingCard
+                        key={`sold-${listing.id}`}
+                        listing={listing}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {listings.length === 0 &&
+                soldListings.length === 0 &&
+                !clarificationPending &&
                 messages.length > 1 &&
                 !loading && (
                   <p className="rounded-xl border border-dashed border-gray-200 px-4 py-3 text-sm text-gray-500">

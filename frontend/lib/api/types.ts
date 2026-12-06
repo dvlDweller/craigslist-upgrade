@@ -94,6 +94,12 @@ export interface ApiResponse<T> {
   data: T;
 }
 
+export type AssistantPendingField =
+  | "category"
+  | "budget"
+  | "municipality"
+  | "barangay";
+
 export interface AssistantAppliedFilters {
   q: string | null;
   category: string | null;
@@ -105,21 +111,34 @@ export interface AssistantAppliedFilters {
   sort: "newest" | "price_asc" | "price_desc";
 }
 
+export interface AssistantContextFilters extends AssistantAppliedFilters {
+  any_budget: boolean;
+  include_sold: boolean;
+}
+
+export interface AssistantConversationContext {
+  filters: AssistantContextFilters;
+  pending: AssistantPendingField[];
+}
+
+export interface AssistantClarification {
+  required: boolean;
+  missing: AssistantPendingField[];
+}
+
 export interface AssistantChatRequest {
   message: string;
-  context?: {
-    category?: string;
-    municipality?: string;
-    barangay?: string;
-    sort?: "newest" | "price_asc" | "price_desc";
-  };
+  context?: AssistantConversationContext;
 }
 
 export interface AssistantChatResponse {
   data: {
     reply: string;
     listings: Listing[];
+    sold_listings: Listing[];
     applied_filters: AssistantAppliedFilters;
+    clarification: AssistantClarification;
+    conversation_context: AssistantConversationContext | null;
     fallback: boolean;
     meta: {
       total: number;
