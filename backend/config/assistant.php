@@ -14,4 +14,6 @@ return [
 
     'max_message_length' => 500,
     'max_results' => 12,
+
+    'sold_recommendation_limit' => (int) env('ASSISTANT_SOLD_RECOMMENDATION_LIMIT', 3),
 ];

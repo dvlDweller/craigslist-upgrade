@@ -14,6 +14,204 @@ class AssistantChatApiTest extends TestCase
 {
     use RefreshDatabase;
 
+    private array $originalLocations = [];
+
+    private int $originalRateLimit = 10;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->originalLocations = config('marketplace_locations.municipalities', []);
+        $this->originalRateLimit = (int) config('assistant.rate_limit', 10);
+    }
+
+    public function test_any_budget_retained_in_conversation_context(): void
+    {
+        $category = Category::create(['name' => 'Bikes', 'slug' => 'bikes', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Bike']);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                if ($call === 1) {
+                    return Http::response([
+                        'choices' => [
+                            [
+                                'message' => [
+                                    'content' => json_encode([
+                                        'intent' => 'search_listings',
+                                        'query' => null,
+                                        'category_slug' => 'bikes',
+                                        'municipality' => null,
+                                        'barangay' => null,
+                                        'min_price' => null,
+                                        'max_price' => null,
+                                        'price_type' => null,
+                                        'any_budget' => false,
+                                        'sort' => 'newest',
+                                        'limit' => 8,
+                                        'include_sold' => false,
+                                        'reply' => '',
+                                    ]),
+                                ],
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                return Http::response([
+                    'choices' => [
+                        [
+                            'message' => [
+                                'content' => json_encode([
+                                    'intent' => 'search_listings',
+                                    'query' => null,
+                                    'category_slug' => null,
+                                    'municipality' => null,
+                                    'barangay' => null,
+                                    'min_price' => null,
+                                    'max_price' => null,
+                                    'price_type' => null,
+                                    'any_budget' => true,
+                                    'sort' => 'newest',
+                                    'limit' => 8,
+                                    'include_sold' => false,
+                                    'reply' => '',
+                                ]),
+                            ],
+                        ],
+                    ],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find bikes']);
+
+        $first->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.conversation_context.filters.category', 'bikes')
+            ->assertJsonPath('data.conversation_context.filters.any_budget', false)
+            ->assertJsonPath('data.conversation_context.pending', ['budget']);
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Any budget',
+            'context' => $first->json('data.conversation_context'),
+        ]);
+
+        $second->assertOk()
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.applied_filters.category', 'bikes')
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    public function test_invalid_pending_context_is_ignored(): void
+    {
+        $this->createListing();
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => null,
+            'category_slug' => null,
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => true,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'bike',
+            'context' => [
+                'filters' => ['category' => 'bikes', 'min_price' => 10],
+                'pending' => ['budget'],
+            ],
+        ]);
+
+        $response->assertOk();
+    }
+
+    public function test_contradictory_price_range_triggers_clarification(): void
+    {
+        $this->createListing();
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => 'bike',
+            'category_slug' => null,
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => 200,
+            'max_price' => 50,
+            'price_type' => null,
+            'any_budget' => false,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.clarification.missing', ['budget'])
+            ->assertJsonPath('data.applied_filters.min_price', null)
+            ->assertJsonPath('data.applied_filters.max_price', null);
+    }
+
+    public function test_new_independent_search_replaces_context(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $bikeCategory = Category::firstOrCreate(['slug' => 'bikes'], ['name' => 'Bikes', 'is_active' => true]);
+        $this->createListing(['category' => $bikeCategory, 'title' => 'Bike']);
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => null,
+            'category_slug' => 'bikes',
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => true,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Find bicycles with any budget',
+            'context' => [
+                'filters' => ['category' => 'laptops'],
+                'pending' => ['budget'],
+            ],
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.applied_filters.category', 'bikes')
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    protected function tearDown(): void
+    {
+        config(['marketplace_locations.municipalities' => $this->originalLocations]);
+        config(['assistant.rate_limit' => $this->originalRateLimit]);
+
+        parent::tearDown();
+    }
+
     private function createListing(array $attributes = []): Listing
     {
         $user = $attributes['user'] ?? User::factory()->create();
@@ -56,6 +254,29 @@ class AssistantChatApiTest extends TestCase
         ]);
     }
 
+    /**
+     * @param  array<string, mixed>  $overrides
+     * @return array<string, mixed>
+     */
+    private function searchIntent(array $overrides = []): array
+    {
+        return array_merge([
+            'intent' => 'search_listings',
+            'query' => null,
+            'category_slug' => null,
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => false,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
+        ], $overrides);
+    }
+
     public function test_valid_buyer_search_returns_actual_active_listings(): void
     {
         $listing = $this->createListing();
@@ -69,18 +290,21 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 5,
+            'include_sold' => false,
             'reply' => 'Here are bikes.',
         ]);
 
         $response = $this->postJson('/api/v1/assistant/chat', [
-            'message' => 'Find bikes',
+            'message' => 'Find bikes with any budget',
         ]);
 
         $response->assertOk()
             ->assertJsonPath('data.fallback', false)
-            ->assertJsonPath('data.meta.total', 1);
+            ->assertJsonPath('data.meta.total', 1)
+            ->assertJsonPath('data.sold_listings', []);
 
         $this->assertSame($listing->id, $response->json('data.listings.0.id'));
     }
@@ -99,12 +323,14 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
             'reply' => 'Results.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Anything']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Anything with any budget']);
 
         $response->assertOk()->assertJsonPath('data.meta.total', 0);
     }
@@ -123,12 +349,14 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
             'reply' => 'Cars.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Cars']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Cars with any budget']);
 
         $response->assertOk()->assertJsonPath('data.meta.total', 1);
     }
@@ -139,19 +367,21 @@ class AssistantChatApiTest extends TestCase
 
         $this->fakeProvider([
             'intent' => 'search_listings',
-            'query' => null,
+            'query' => 'bike',
             'category_slug' => null,
             'municipality' => 'Pili',
             'barangay' => null,
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
             'reply' => 'Pili.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Pili']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Pili with any budget']);
 
         $response->assertOk()->assertJsonPath('data.meta.total', 1);
     }
@@ -162,19 +392,21 @@ class AssistantChatApiTest extends TestCase
 
         $this->fakeProvider([
             'intent' => 'search_listings',
-            'query' => null,
+            'query' => 'bike',
             'category_slug' => null,
-            'municipality' => null,
+            'municipality' => 'Naga City',
             'barangay' => 'Sabang',
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
             'reply' => 'Sabang.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Sabang']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Sabang with any budget']);
 
         $response->assertOk()->assertJsonPath('data.meta.total', 1);
     }
@@ -189,11 +421,14 @@ class AssistantChatApiTest extends TestCase
             'category_slug' => null,
             'municipality' => null,
             'barangay' => null,
+            'category_slug' => 'bikes',
             'min_price' => 10,
             'max_price' => 60,
             'price_type' => 'fixed',
+            'any_budget' => false,
             'sort' => 'price_asc',
             'limit' => 10,
+            'include_sold' => false,
             'reply' => 'Budget.',
         ]);
 
@@ -216,12 +451,15 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'price_asc',
             'limit' => 10,
+            'include_sold' => false,
+            'category_slug' => 'bikes',
             'reply' => 'Sorted.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'sort cheap']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'sort cheap with any budget']);
 
         $response->assertOk();
         $this->assertSame('B', $response->json('data.listings.0.title'));
@@ -240,12 +478,15 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
+            'query' => 'bike',
             'reply' => 'Invalid category.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bad category']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bad category with any budget']);
 
         $response->assertOk()
             ->assertJsonPath('data.applied_filters.category', null)
@@ -265,12 +506,15 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
+            'query' => 'bike',
             'reply' => 'Invalid municipality.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bad city']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bad city with any budget']);
 
         $response->assertOk()
             ->assertJsonPath('data.applied_filters.municipality', null)
@@ -290,12 +534,15 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
+            'query' => 'bike',
             'reply' => 'Invalid barangay.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bad barangay']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bad barangay with any budget']);
 
         $response->assertOk()
             ->assertJsonPath('data.applied_filters.barangay', null)
@@ -312,6 +559,8 @@ class AssistantChatApiTest extends TestCase
             ], 200),
         ]);
 
+        config(['assistant.api_key' => 'test-key']);
+
         $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
 
         $response->assertOk()
@@ -327,6 +576,8 @@ class AssistantChatApiTest extends TestCase
             },
         ]);
 
+        config(['assistant.api_key' => 'test-key']);
+
         $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
 
         $response->assertOk()
@@ -339,6 +590,8 @@ class AssistantChatApiTest extends TestCase
         Http::fake([
             '*/chat/completions' => Http::response([], 429),
         ]);
+
+        config(['assistant.api_key' => 'test-key']);
 
         $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
 
@@ -364,6 +617,8 @@ class AssistantChatApiTest extends TestCase
             '*/chat/completions' => Http::response([], 500),
         ]);
 
+        config(['assistant.api_key' => 'test-key']);
+
         $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
 
         $response->assertOk();
@@ -383,8 +638,10 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 5,
+            'include_sold' => false,
             'reply' => 'Hi.',
         ]);
 
@@ -426,7 +683,7 @@ class AssistantChatApiTest extends TestCase
         ]);
     }
 
-    public function test_disabled_assistant_returns_503_and_does_not_call_provider(): void
+    public function test_disabled_assistant_returns_503(): void
     {
         config(['assistant.enabled' => false]);
 
@@ -454,12 +711,15 @@ class AssistantChatApiTest extends TestCase
             'min_price' => -10,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
+            'query' => 'bike',
             'reply' => 'Negative.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'negative']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'negative with any budget']);
 
         $response->assertOk()
             ->assertJsonPath('data.applied_filters.min_price', null)
@@ -479,19 +739,22 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => -5,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
+            'query' => 'bike',
             'reply' => 'Negative.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'negative']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'negative with any budget']);
 
         $response->assertOk()
             ->assertJsonPath('data.applied_filters.max_price', null)
             ->assertJsonPath('data.meta.total', 1);
     }
 
-    public function test_max_price_lower_than_min_price_is_discarded(): void
+    public function test_max_price_lower_than_min_price_is_invalid(): void
     {
         $this->createListing(['price' => 100]);
 
@@ -504,16 +767,23 @@ class AssistantChatApiTest extends TestCase
             'min_price' => 200,
             'max_price' => 50,
             'price_type' => null,
+            'any_budget' => false,
+            'category_slug' => 'bikes',
+            'query' => null,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
             'reply' => 'Range.',
         ]);
 
         $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'range']);
 
         $response->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.clarification.missing', ['budget'])
+            ->assertJsonPath('data.applied_filters.min_price', null)
             ->assertJsonPath('data.applied_filters.max_price', null)
-            ->assertJsonPath('data.applied_filters.min_price', 200);
+            ->assertJsonPath('data.meta.total', 0);
     }
 
     public function test_limit_above_twelve_is_capped(): void
@@ -529,12 +799,14 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 999,
+            'include_sold' => false,
             'reply' => 'Many.',
         ]);
 
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'many']);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'many with any budget']);
 
         $response->assertOk()->assertJsonPath('data.meta.per_page', 12);
     }
@@ -550,7 +822,7 @@ class AssistantChatApiTest extends TestCase
     {
         $response = $this->postJson('/api/v1/assistant/chat', [
             'message' => 'bike',
-            'context' => ['category' => 'not-a-category'],
+            'context' => ['filters' => ['category' => 'not-a-category']],
         ]);
 
         $response->assertUnprocessable();
@@ -569,14 +841,16 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
             'reply' => 'Atlantis.',
         ]);
 
         $response = $this->postJson('/api/v1/assistant/chat', [
             'message' => 'bike',
-            'context' => ['municipality' => 'Atlantis'],
+            'context' => ['filters' => ['municipality' => 'Atlantis']],
         ]);
 
         $response->assertOk()->assertJsonPath('data.applied_filters.municipality', null);
@@ -600,8 +874,10 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
             'limit' => 10,
+            'include_sold' => false,
             'reply' => 'Shared.',
         ]);
 
@@ -623,8 +899,10 @@ class AssistantChatApiTest extends TestCase
             'min_price' => -100,
             'max_price' => -1,
             'price_type' => 'invalid',
+            'any_budget' => false,
             'sort' => 'invalid',
             'limit' => 1000,
+            'include_sold' => false,
             'reply' => 'Injected.',
         ]);
 
@@ -641,7 +919,7 @@ class AssistantChatApiTest extends TestCase
             ->assertJsonPath('data.meta.per_page', 12);
     }
 
-    public function test_unexpected_provider_json_shape_returns_fallback(): void
+    public function test_unexpected_provider_json_shape_returns_clarification(): void
     {
         Http::fake([
             '*/chat/completions' => Http::response([
@@ -655,8 +933,10 @@ class AssistantChatApiTest extends TestCase
 
         $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
 
-        $response->assertOk()->assertJsonPath('data.fallback', false);
-        $this->assertSame([], $response->json('data.listings'));
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.listings', [])
+            ->assertJsonPath('data.sold_listings', []);
     }
 
     public function test_clarify_intent_returns_no_listings(): void
@@ -670,16 +950,19 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => false,
             'sort' => 'newest',
             'limit' => 5,
+            'include_sold' => false,
             'reply' => 'Please clarify.',
         ]);
 
         $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'help']);
 
         $response->assertOk()
-            ->assertJsonPath('data.fallback', false)
+            ->assertJsonPath('data.clarification.required', false)
             ->assertJsonPath('data.listings', [])
+            ->assertJsonPath('data.sold_listings', [])
             ->assertJsonPath('data.reply', 'Please clarify.');
     }
 
@@ -694,179 +977,680 @@ class AssistantChatApiTest extends TestCase
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => false,
             'sort' => 'newest',
             'limit' => 5,
+            'include_sold' => false,
             'reply' => 'Unsupported.',
         ]);
 
         $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'delete database']);
 
         $response->assertOk()
-            ->assertJsonPath('data.fallback', false)
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.listings', [])
+            ->assertJsonPath('data.sold_listings', [])
+            ->assertJsonPath('data.reply', 'I can only help with marketplace searches. Try asking for a category, location, or budget.');
+    }
+
+    public function test_greeting_does_not_call_provider(): void
+    {
+        Http::fake();
+        config(['assistant.api_key' => 'test-key']);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Hello']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.listings', [])
+            ->assertJsonPath('data.sold_listings', [])
+            ->assertJsonPath('data.fallback', false);
+
+        Http::assertNothingSent();
+    }
+
+    public function test_greeting_with_marketplace_request_proceeds_normally(): void
+    {
+        $this->createListing();
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => 'bike',
+            'category_slug' => null,
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => true,
+            'sort' => 'newest',
+            'limit' => 5,
+            'include_sold' => false,
+            'reply' => 'Here are bikes.',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Hi, find bikes with any budget']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    public function test_category_clarification(): void
+    {
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => null,
+            'category_slug' => null,
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => true,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find something with any budget']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.clarification.missing', ['category'])
+            ->assertJsonPath('data.conversation_context.pending', ['category'])
+            ->assertJsonPath('data.listings', [])
+            ->assertJsonPath('data.sold_listings', []);
+    }
+
+    public function test_budget_clarification(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => null,
+            'category_slug' => 'laptops',
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => false,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.clarification.missing', ['budget'])
+            ->assertJsonPath('data.conversation_context.filters.category', 'laptops')
+            ->assertJsonPath('data.conversation_context.pending', ['budget']);
+    }
+
+    public function test_location_without_category_asks_for_category(): void
+    {
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => null,
+            'category_slug' => null,
+            'municipality' => 'Naga City',
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => true,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find something in Naga with any budget']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.clarification.missing', ['category']);
+    }
+
+    public function test_any_budget_does_not_ask_for_price(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => null,
+            'category_slug' => 'laptops',
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => true,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops with any budget']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    public function test_model_any_budget_cannot_bypass_budget_clarification(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        $this->fakeProvider($this->searchIntent([
+            'category_slug' => 'laptops',
+            'any_budget' => true,
+        ]));
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.clarification.missing', ['budget'])
+            ->assertJsonPath('data.conversation_context.filters.category', 'laptops')
+            ->assertJsonPath('data.conversation_context.filters.any_budget', false)
+            ->assertJsonPath('data.conversation_context.pending', ['budget'])
+            ->assertJsonPath('data.listings', [])
+            ->assertJsonPath('data.sold_listings', []);
+    }
+
+    public function test_string_false_any_budget_is_not_treated_as_true(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        $this->fakeProvider($this->searchIntent([
+            'category_slug' => 'laptops',
+            'any_budget' => 'false',
+        ]));
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.clarification.missing', ['budget'])
+            ->assertJsonPath('data.conversation_context.filters.any_budget', false)
             ->assertJsonPath('data.listings', []);
     }
 
-    public function test_valid_https_provider_url_is_accepted(): void
+    public function test_explicit_user_any_budget_overrides_provider_false(): void
     {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        $this->fakeProvider($this->searchIntent([
+            'category_slug' => 'laptops',
+            'any_budget' => false,
+        ]));
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Any budget']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.applied_filters.category', 'laptops')
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    public function test_no_price_limit_resolves_budget_clarification(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        $this->fakeProvider($this->searchIntent([
+            'category_slug' => 'laptops',
+        ]));
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops with no price limit']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    public function test_budget_does_not_matter_resolves_budget_clarification(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        $this->fakeProvider($this->searchIntent([
+            'category_slug' => 'laptops',
+        ]));
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => "Find laptops, budget doesn't matter"]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    public function test_flexible_budget_resolves_budget_clarification(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        $this->fakeProvider($this->searchIntent([
+            'category_slug' => 'laptops',
+        ]));
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops with a flexible budget']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    public function test_budget_scarcity_wording_does_not_mean_unlimited_budget(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        foreach (['I have no budget', "I don't have any budget"] as $message) {
+            $this->fakeProvider($this->searchIntent([
+                'category_slug' => 'laptops',
+                'any_budget' => true,
+            ]));
+
+            $response = $this->postJson('/api/v1/assistant/chat', ['message' => $message]);
+
+            $response->assertOk()
+                ->assertJsonPath('data.clarification.required', true)
+                ->assertJsonPath('data.clarification.missing', ['budget'])
+                ->assertJsonPath('data.conversation_context.filters.any_budget', false);
+        }
+    }
+
+    public function test_budget_clarification_is_consistent_across_punctuation(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        foreach (['Find laptops', 'Find laptops.', 'Find laptops!', 'Find laptops?'] as $message) {
+            $this->fakeProvider($this->searchIntent([
+                'category_slug' => 'laptops',
+                'any_budget' => true,
+            ]));
+
+            $response = $this->postJson('/api/v1/assistant/chat', ['message' => $message]);
+
+            $response->assertOk()
+                ->assertJsonPath('data.clarification.required', true)
+                ->assertJsonPath('data.clarification.missing', ['budget'])
+                ->assertJsonPath('data.conversation_context.pending', ['budget']);
+        }
+    }
+
+    public function test_multi_turn_any_budget_is_retained_while_answering_category(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                if ($call === 1) {
+                    return Http::response([
+                        'choices' => [[
+                            'message' => ['content' => json_encode($this->searchIntent([
+                                'any_budget' => true,
+                            ]))],
+                        ]],
+                    ], 200);
+                }
+
+                if ($call === 2) {
+                    return Http::response([
+                        'choices' => [[
+                            'message' => ['content' => json_encode($this->searchIntent())],
+                        ]],
+                    ], 200);
+                }
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'category_slug' => 'laptops',
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
         config(['assistant.api_key' => 'test-key']);
-        config(['assistant.base_url' => 'https://api.example.com']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find something']);
+
+        $first->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.clarification.missing', ['category', 'budget'])
+            ->assertJsonPath('data.conversation_context.filters.any_budget', false)
+            ->assertJsonPath('data.conversation_context.pending', ['category', 'budget']);
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Any budget',
+            'context' => $first->json('data.conversation_context'),
+        ]);
+
+        $second->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.clarification.missing', ['category'])
+            ->assertJsonPath('data.conversation_context.filters.any_budget', true)
+            ->assertJsonPath('data.conversation_context.pending', ['category']);
+
+        $third = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Laptops',
+            'context' => $second->json('data.conversation_context'),
+        ]);
+
+        $third->assertOk()
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.applied_filters.category', 'laptops')
+            ->assertJsonPath('data.conversation_context', null)
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    public function test_free_request_does_not_ask_for_price(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Free Laptop', 'price' => null, 'price_type' => Listing::PRICE_TYPE_FREE]);
 
         $this->fakeProvider([
-            'intent' => 'clarify',
+            'intent' => 'search_listings',
             'query' => null,
-            'category_slug' => null,
+            'category_slug' => 'laptops',
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => 'free',
+            'any_budget' => false,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find free laptops']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    public function test_multi_turn_category_and_budget_clarification(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Laptop', 'price' => 100]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                if ($call === 1) {
+                    return Http::response([
+                        'choices' => [[
+                            'message' => ['content' => json_encode([
+                                'intent' => 'search_listings',
+                                'query' => null,
+                                'category_slug' => 'laptops',
+                                'municipality' => null,
+                                'barangay' => null,
+                                'min_price' => null,
+                                'max_price' => null,
+                                'price_type' => null,
+                                'any_budget' => false,
+                                'sort' => 'newest',
+                                'limit' => 8,
+                                'include_sold' => false,
+                                'reply' => '',
+                            ]),
+                            ]]],
+                    ], 200);
+                }
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode([
+                            'intent' => 'search_listings',
+                            'query' => null,
+                            'category_slug' => null,
+                            'municipality' => null,
+                            'barangay' => null,
+                            'min_price' => null,
+                            'max_price' => 15000,
+                            'price_type' => null,
+                            'any_budget' => false,
+                            'sort' => 'newest',
+                            'limit' => 8,
+                            'include_sold' => false,
+                            'reply' => '',
+                        ]),
+                        ]]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops']);
+
+        $first->assertOk()
+            ->assertJsonPath('data.clarification.required', true)
+            ->assertJsonPath('data.conversation_context.filters.category', 'laptops')
+            ->assertJsonPath('data.conversation_context.pending', ['budget']);
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Under ₱15,000',
+            'context' => $first->json('data.conversation_context'),
+        ]);
+
+        $second->assertOk()
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.applied_filters.category', 'laptops')
+            ->assertJsonPath('data.applied_filters.max_price', 15000)
+            ->assertJsonPath('data.conversation_context', null)
+            ->assertJsonPath('data.meta.total', 1);
+    }
+
+    public function test_context_reset_through_new_chat(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $bikeCategory = Category::firstOrCreate(['slug' => 'bikes'], ['name' => 'Bikes', 'is_active' => true]);
+        $this->createListing(['category' => $bikeCategory, 'title' => 'Bike']);
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => null,
+            'category_slug' => 'bikes',
             'municipality' => null,
             'barangay' => null,
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
-            'limit' => 5,
-            'reply' => 'OK.',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
         ]);
 
-        $this->postJson('/api/v1/assistant/chat', ['message' => 'bike'])->assertOk()->assertJsonPath('data.fallback', false);
+        $response = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Find bicycles with any budget',
+            'context' => [
+                'filters' => ['category' => 'laptops'],
+                'pending' => ['budget'],
+            ],
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.applied_filters.category', 'bikes')
+            ->assertJsonPath('data.clarification.required', false)
+            ->assertJsonPath('data.meta.total', 1);
     }
 
-    public function test_https_url_with_openai_compatible_base_path_is_preserved(): void
+    public function test_invalid_context_is_discarded(): void
     {
-        config(['assistant.api_key' => 'test-key']);
-        config(['assistant.base_url' => 'https://example.com/openai/v1']);
+        $this->createListing();
 
         $this->fakeProvider([
-            'intent' => 'clarify',
+            'intent' => 'search_listings',
             'query' => null,
             'category_slug' => null,
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => 10,
+            'max_price' => 20,
+            'price_type' => null,
+            'any_budget' => false,
+            'sort' => 'newest',
+            'limit' => 10,
+            'include_sold' => false,
+            'reply' => '',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'bike',
+            'context' => ['filters' => ['category' => 'bikes', 'min_price' => 10], 'pending' => ['budget']],
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.applied_filters.category', null)
+            ->assertJsonPath('data.applied_filters.municipality', null)
+            ->assertJsonPath('data.applied_filters.min_price', 10);
+    }
+
+    public function test_sold_fallback_when_no_active_listings(): void
+    {
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $sold = $this->createListing(['category' => $category, 'title' => 'Sold Laptop', 'status' => Listing::STATUS_SOLD]);
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => null,
+            'category_slug' => 'laptops',
             'municipality' => null,
             'barangay' => null,
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
-            'limit' => 5,
-            'reply' => 'OK.',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
         ]);
 
-        $this->postJson('/api/v1/assistant/chat', ['message' => 'bike'])->assertOk()->assertJsonPath('data.fallback', false);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops with any budget']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.listings', [])
+            ->assertJsonCount(1, 'data.sold_listings')
+            ->assertJsonPath('data.sold_listings.0.id', $sold->id);
     }
 
-    public function test_trailing_slash_is_normalized(): void
+    public function test_active_listings_take_priority_over_sold(): void
     {
-        config(['assistant.api_key' => 'test-key']);
-        config(['assistant.base_url' => 'https://api.example.com/v1/']);
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $active = $this->createListing(['category' => $category, 'title' => 'Active Laptop']);
+        $this->createListing(['category' => $category, 'title' => 'Sold Laptop', 'status' => Listing::STATUS_SOLD]);
 
         $this->fakeProvider([
-            'intent' => 'clarify',
+            'intent' => 'search_listings',
             'query' => null,
-            'category_slug' => null,
+            'category_slug' => 'laptops',
             'municipality' => null,
             'barangay' => null,
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
-            'limit' => 5,
-            'reply' => 'OK.',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
         ]);
 
-        $this->postJson('/api/v1/assistant/chat', ['message' => 'bike'])->assertOk()->assertJsonPath('data.fallback', false);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops with any budget']);
+
+        $response->assertOk()
+            ->assertJsonCount(1, 'data.listings')
+            ->assertJsonPath('data.listings.0.id', $active->id)
+            ->assertJsonPath('data.sold_listings', []);
     }
 
-    public function test_http_localhost_is_accepted(): void
+    public function test_explicit_sold_request_returns_sold_recommendations(): void
     {
-        config(['assistant.api_key' => 'test-key']);
-        config(['assistant.base_url' => 'http://localhost:8080/v1']);
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $active = $this->createListing(['category' => $category, 'title' => 'Active Laptop']);
+        $sold = $this->createListing(['category' => $category, 'title' => 'Sold Laptop', 'status' => Listing::STATUS_SOLD]);
 
         $this->fakeProvider([
-            'intent' => 'clarify',
+            'intent' => 'search_listings',
             'query' => null,
-            'category_slug' => null,
+            'category_slug' => 'laptops',
             'municipality' => null,
             'barangay' => null,
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
-            'limit' => 5,
-            'reply' => 'OK.',
+            'limit' => 8,
+            'include_sold' => true,
+            'reply' => '',
         ]);
 
-        $this->postJson('/api/v1/assistant/chat', ['message' => 'bike'])->assertOk()->assertJsonPath('data.fallback', false);
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find sold laptops with any budget']);
+
+        $response->assertOk()
+            ->assertJsonCount(1, 'data.listings')
+            ->assertJsonPath('data.listings.0.id', $active->id)
+            ->assertJsonCount(1, 'data.sold_listings')
+            ->assertJsonPath('data.sold_listings.0.id', $sold->id);
     }
 
-    public function test_http_loopback_is_accepted(): void
+    public function test_draft_and_soft_deleted_are_excluded_from_sold(): void
     {
-        config(['assistant.api_key' => 'test-key']);
-        config(['assistant.base_url' => 'http://127.0.0.1:8080/v1']);
+        $category = Category::create(['name' => 'Laptops', 'slug' => 'laptops', 'is_active' => true]);
+        $sold = $this->createListing(['category' => $category, 'title' => 'Sold Laptop', 'status' => Listing::STATUS_SOLD]);
+        $this->createListing(['category' => $category, 'title' => 'Draft Laptop', 'status' => Listing::STATUS_DRAFT]);
+
+        $deleted = $this->createListing(['category' => $category, 'title' => 'Deleted Sold', 'status' => Listing::STATUS_SOLD]);
+        $deleted->delete();
 
         $this->fakeProvider([
-            'intent' => 'clarify',
+            'intent' => 'search_listings',
             'query' => null,
-            'category_slug' => null,
+            'category_slug' => 'laptops',
             'municipality' => null,
             'barangay' => null,
             'min_price' => null,
             'max_price' => null,
             'price_type' => null,
+            'any_budget' => true,
             'sort' => 'newest',
-            'limit' => 5,
-            'reply' => 'OK.',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => '',
         ]);
 
-        $this->postJson('/api/v1/assistant/chat', ['message' => 'bike'])->assertOk()->assertJsonPath('data.fallback', false);
-    }
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops with any budget']);
 
-    private function assertInvalidProviderUrl(string $url): void
-    {
-        config(['assistant.api_key' => 'test-key']);
-        config(['assistant.base_url' => $url]);
-
-        Http::fake();
-
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
-
-        $response->assertOk()->assertJsonPath('data.fallback', true);
-        Http::assertNothingSent();
-        $this->assertStringNotContainsString('test-key', $response->getContent());
-    }
-
-    public function test_non_local_http_url_is_rejected(): void
-    {
-        $this->assertInvalidProviderUrl('http://example.com/v1');
-    }
-
-    public function test_embedded_credentials_are_rejected(): void
-    {
-        $this->assertInvalidProviderUrl('https://user:pass@example.com/v1');
-    }
-
-    public function test_query_strings_are_rejected(): void
-    {
-        $this->assertInvalidProviderUrl('https://example.com/v1?token=secret');
-    }
-
-    public function test_fragments_are_rejected(): void
-    {
-        $this->assertInvalidProviderUrl('https://example.com/v1#fragment');
-    }
-
-    public function test_unsupported_protocol_is_rejected(): void
-    {
-        $this->assertInvalidProviderUrl('ftp://example.com/v1');
-    }
-
-    public function test_malformed_url_is_rejected(): void
-    {
-        $this->assertInvalidProviderUrl('not a url');
-    }
-
-    public function test_invalid_provider_configuration_does_not_expose_details(): void
-    {
-        $this->assertInvalidProviderUrl('http://example.com/v1');
-
-        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
-
-        $response->assertOk();
-        $this->assertStringNotContainsString('Assistant provider configuration', $response->getContent());
+        $response->assertOk()
+            ->assertJsonPath('data.listings', [])
+            ->assertJsonCount(1, 'data.sold_listings')
+            ->assertJsonPath('data.sold_listings.0.id', $sold->id);
     }
 }

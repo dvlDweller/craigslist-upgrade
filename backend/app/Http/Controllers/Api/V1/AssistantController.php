@@ -46,7 +46,10 @@ class AssistantController extends Controller
             'data' => [
                 'reply' => $result['reply'],
                 'listings' => ListingResource::collection($result['listings'])->toArray($request),
+                'sold_listings' => ListingResource::collection($result['sold_listings'])->toArray($request),
                 'applied_filters' => $result['applied_filters'],
+                'clarification' => $result['clarification'],
+                'conversation_context' => $result['conversation_context'],
                 'fallback' => $result['fallback'],
                 'meta' => $result['meta'],
             ],

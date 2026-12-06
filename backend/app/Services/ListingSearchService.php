@@ -12,10 +12,10 @@ class ListingSearchService
     /**
      * @param  array<string, mixed>  $filters
      */
-    public function search(array $filters): LengthAwarePaginator
+    public function search(array $filters, string $status = Listing::STATUS_ACTIVE): LengthAwarePaginator
     {
         $query = Listing::query()
-            ->where('status', Listing::STATUS_ACTIVE)
+            ->where('status', $status)
             ->with([
                 'category:id,name,slug',
                 'user:id,name',
