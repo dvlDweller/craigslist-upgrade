@@ -144,10 +144,19 @@ class AssistantService
         $mergedIncludeSold = $soldRequested;
 
         if (! $isIndependentSearch && ! empty($pending)) {
-            if ($mergedCategory === null && $mergedQuery === null && $mergedMunicipality === null && $mergedBarangay === null) {
+            if ($mergedCategory === null) {
                 $mergedCategory = $contextFilters['category'] ?? null;
+            }
+
+            if ($mergedQuery === null) {
                 $mergedQuery = $contextFilters['q'] ?? null;
+            }
+
+            if ($mergedMunicipality === null) {
                 $mergedMunicipality = $contextFilters['municipality'] ?? null;
+            }
+
+            if ($mergedBarangay === null) {
                 $mergedBarangay = $contextFilters['barangay'] ?? null;
             }
 
@@ -267,7 +276,7 @@ class AssistantService
         }
 
         $soldListings = collect();
-        $soldRequested = $soldRequested || $rawIntent['include_sold'] === true
+        $soldRequested = $soldRequested || ($rawIntent['include_sold'] ?? false) === true
             || preg_match('/\bsold|unavailable|no longer available\b/i', $message) === 1;
 
         if ($results->isEmpty() || $soldRequested) {
@@ -512,7 +521,7 @@ class AssistantService
                 continue;
             }
 
-            if ($field === 'category' && ! isset($validated['category']) && ! isset($validated['q']) && ! isset($validated['municipality']) && ! isset($validated['barangay'])) {
+            if ($field === 'category' && ! isset($validated['category']) && ! isset($validated['q'])) {
                 $pending[] = $field;
             }
 

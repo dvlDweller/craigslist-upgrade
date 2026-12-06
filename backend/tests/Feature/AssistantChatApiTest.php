@@ -1653,4 +1653,111 @@ class AssistantChatApiTest extends TestCase
             ->assertJsonCount(1, 'data.sold_listings')
             ->assertJsonPath('data.sold_listings.0.id', $sold->id);
     }
+
+    public function test_location_survives_category_clarification(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $category = Category::firstOrCreate(['slug' => 'laptops'], ['name' => 'Laptops', 'is_active' => true]);
+        $naga = $this->createListing(['category' => $category, 'title' => 'Naga laptop', 'municipality' => 'Naga City']);
+        $pili = $this->createListing(['category' => $category, 'title' => 'Pili laptop', 'municipality' => 'Pili']);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                if ($call === 1) {
+                    return Http::response([
+                        'choices' => [
+                            [
+                                'message' => [
+                                    'content' => json_encode([
+                                        'intent' => 'search_listings',
+                                        'municipality' => 'Naga City',
+                                        'category_slug' => null,
+                                        'query' => null,
+                                        'any_budget' => true,
+                                        'include_sold' => false,
+                                    ]),
+                                ],
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                return Http::response([
+                    'choices' => [
+                        [
+                            'message' => [
+                                'content' => json_encode([
+                                    'intent' => 'search_listings',
+                                    'category_slug' => 'laptops',
+                                    'municipality' => null,
+                                    'query' => null,
+                                    'any_budget' => false,
+                                    'include_sold' => false,
+                                ]),
+                            ],
+                        ],
+                    ],
+                ], 200);
+            },
+        ]);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find something in Naga City with any budget']);
+        $first->assertOk();
+        $ctx = $first->json('data.conversation_context');
+
+        $this->assertTrue($first->json('data.clarification.required'));
+        $this->assertContains('category', $first->json('data.clarification.missing'));
+        $this->assertSame('Naga City', $ctx['filters']['municipality']);
+        $this->assertTrue($ctx['filters']['any_budget']);
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Laptops',
+            'context' => $ctx,
+        ]);
+
+        $second->assertOk();
+        $this->assertFalse($second->json('data.clarification.required'));
+        $this->assertSame('laptops', $second->json('data.applied_filters.category'));
+        $this->assertSame('Naga City', $second->json('data.applied_filters.municipality'));
+
+        $ids = collect($second->json('data.listings'))->pluck('id')->all();
+        $this->assertContains($naga->id, $ids);
+        $this->assertNotContains($pili->id, $ids);
+    }
+
+    public function test_missing_include_sold_defaults_false(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $category = Category::firstOrCreate(['slug' => 'laptops'], ['name' => 'Laptops', 'is_active' => true]);
+        $listing = $this->createListing(['category' => $category, 'title' => 'Active laptop', 'municipality' => 'Naga City']);
+
+        Http::fake([
+            '*/chat/completions' => Http::response([
+                'choices' => [
+                    [
+                        'message' => [
+                            'content' => json_encode([
+                                'intent' => 'search_listings',
+                                'category_slug' => 'laptops',
+                                'municipality' => null,
+                                'any_budget' => true,
+                            ]),
+                        ],
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'Find laptops with any budget']);
+
+        $response->assertOk();
+        $ids = collect($response->json('data.listings'))->pluck('id')->all();
+        $this->assertContains($listing->id, $ids);
+        $this->assertEmpty($response->json('data.sold_listings'));
+    }
 }
