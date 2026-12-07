@@ -9,8 +9,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
-use Mockery;
-use Psr\Log\LoggerInterface;
+use Monolog\Handler\TestHandler;
 use Tests\TestCase;
 
 class AssistantChatApiTest extends TestCase
@@ -18,6 +17,14 @@ class AssistantChatApiTest extends TestCase
     use RefreshDatabase;
 
     private array $originalLocations = [];
+
+    private function getStderrTestHandler(): TestHandler
+    {
+        $handler = new TestHandler;
+        Log::channel('stderr')->pushHandler($handler);
+
+        return $handler;
+    }
 
     private int $originalRateLimit = 10;
 
@@ -632,13 +639,7 @@ class AssistantChatApiTest extends TestCase
     {
         config(['assistant.api_key' => 'test-key']);
 
-        $stderrLogger = Mockery::mock(LoggerInterface::class);
-        $stderrLogger->shouldReceive('error')->once()->withArgs(function ($message, $context) {
-            return $message === 'Assistant provider failed to extract intent.'
-                && $context['exception_code'] === 429;
-        });
-
-        Log::shouldReceive('channel')->with('stderr')->andReturn($stderrLogger);
+        $handler = $this->getStderrTestHandler();
 
         Http::fake([
             '*/chat/completions' => Http::response([], 429),
@@ -648,19 +649,18 @@ class AssistantChatApiTest extends TestCase
 
         $response->assertOk()
             ->assertJsonPath('data.fallback', true);
+
+        $records = $handler->getRecords();
+        $matching = array_filter($records, fn ($r) => $r['message'] === 'Assistant provider failed to extract intent.');
+        $this->assertCount(1, $matching);
+        $this->assertSame(429, $matching[array_key_first($matching)]['context']['exception_code']);
     }
 
     public function test_provider_http_500_logs_exception_code(): void
     {
         config(['assistant.api_key' => 'test-key']);
 
-        $stderrLogger = Mockery::mock(LoggerInterface::class);
-        $stderrLogger->shouldReceive('error')->once()->withArgs(function ($message, $context) {
-            return $message === 'Assistant provider failed to extract intent.'
-                && $context['exception_code'] === 500;
-        });
-
-        Log::shouldReceive('channel')->with('stderr')->andReturn($stderrLogger);
+        $handler = $this->getStderrTestHandler();
 
         Http::fake([
             '*/chat/completions' => Http::response([], 500),
@@ -670,19 +670,18 @@ class AssistantChatApiTest extends TestCase
 
         $response->assertOk()
             ->assertJsonPath('data.fallback', true);
+
+        $records = $handler->getRecords();
+        $matching = array_filter($records, fn ($r) => $r['message'] === 'Assistant provider failed to extract intent.');
+        $this->assertCount(1, $matching);
+        $this->assertSame(500, $matching[array_key_first($matching)]['context']['exception_code']);
     }
 
     public function test_provider_connection_failure_logs_exception_class(): void
     {
         config(['assistant.api_key' => 'test-key']);
 
-        $stderrLogger = Mockery::mock(LoggerInterface::class);
-        $stderrLogger->shouldReceive('error')->once()->withArgs(function ($message, $context) {
-            return $message === 'Assistant provider failed to extract intent.'
-                && $context['exception_class'] === ConnectionException::class;
-        });
-
-        Log::shouldReceive('channel')->with('stderr')->andReturn($stderrLogger);
+        $handler = $this->getStderrTestHandler();
 
         Http::fake([
             '*/chat/completions' => function () {
@@ -694,23 +693,18 @@ class AssistantChatApiTest extends TestCase
 
         $response->assertOk()
             ->assertJsonPath('data.fallback', true);
+
+        $records = $handler->getRecords();
+        $matching = array_filter($records, fn ($r) => $r['message'] === 'Assistant provider failed to extract intent.');
+        $this->assertCount(1, $matching);
+        $this->assertSame(ConnectionException::class, $matching[array_key_first($matching)]['context']['exception_class']);
     }
 
     public function test_diagnostic_log_context_contains_only_approved_keys(): void
     {
         config(['assistant.api_key' => 'test-key']);
 
-        $stderrLogger = Mockery::mock(LoggerInterface::class);
-        $stderrLogger->shouldReceive('error')->once()->withArgs(function ($message, $context) {
-            return $message === 'Assistant provider failed to extract intent.'
-                && array_keys($context) === ['exception_class', 'exception_code', 'message_length', 'has_context']
-                && ! array_key_exists('api_key', $context)
-                && ! array_key_exists('base_url', $context)
-                && ! array_key_exists('prompt', $context)
-                && ! array_key_exists('message', $context);
-        });
-
-        Log::shouldReceive('channel')->with('stderr')->andReturn($stderrLogger);
+        $handler = $this->getStderrTestHandler();
 
         Http::fake([
             '*/chat/completions' => Http::response([], 500),
@@ -720,6 +714,200 @@ class AssistantChatApiTest extends TestCase
 
         $response->assertOk()
             ->assertJsonPath('data.fallback', true);
+
+        $records = $handler->getRecords();
+        $matching = array_filter($records, fn ($r) => $r['message'] === 'Assistant provider failed to extract intent.');
+        $this->assertCount(1, $matching);
+        $record = $matching[array_key_first($matching)];
+        $this->assertSame('Assistant provider failed to extract intent.', $record['message']);
+        $this->assertSame(
+            ['exception_class', 'exception_code', 'message_length', 'has_context'],
+            array_keys($record['context'])
+        );
+        $this->assertArrayNotHasKey('api_key', $record['context']);
+        $this->assertArrayNotHasKey('base_url', $record['context']);
+        $this->assertArrayNotHasKey('prompt', $record['context']);
+        $this->assertArrayNotHasKey('message', $record['context']);
+    }
+
+    public function test_provider_http_400_logs_structured_error_metadata(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $handler = $this->getStderrTestHandler();
+
+        Http::fake([
+            '*/chat/completions' => Http::response([
+                'error' => [
+                    'message' => 'This model\'s maximum context length is 4096 tokens...',
+                    'type' => 'invalid_request_error',
+                    'code' => 'context_length_exceeded',
+                    'param' => 'messages',
+                ],
+            ], 400),
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.fallback', true);
+
+        $records = $handler->getRecords();
+        $matching = array_filter($records, fn ($r) => $r['message'] === 'Assistant provider returned HTTP error.');
+        $this->assertCount(1, $matching);
+        $record = $matching[array_key_first($matching)];
+        $this->assertSame(400, $record['context']['http_status']);
+        $this->assertSame('invalid_request_error', $record['context']['provider_error_type']);
+        $this->assertSame('context_length_exceeded', $record['context']['provider_error_code']);
+        $this->assertSame('messages', $record['context']['provider_error_param']);
+    }
+
+    public function test_provider_http_429_logs_structured_error_metadata(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $handler = $this->getStderrTestHandler();
+
+        Http::fake([
+            '*/chat/completions' => Http::response([
+                'error' => [
+                    'message' => 'Rate limit exceeded.',
+                    'type' => 'rate_limit_exceeded',
+                    'code' => 'rate_limit',
+                ],
+            ], 429),
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.fallback', true);
+
+        $records = $handler->getRecords();
+        $matching = array_filter($records, fn ($r) => $r['message'] === 'Assistant provider returned HTTP error.');
+        $this->assertCount(1, $matching);
+        $record = $matching[array_key_first($matching)];
+        $this->assertSame(429, $record['context']['http_status']);
+        $this->assertSame('rate_limit_exceeded', $record['context']['provider_error_type']);
+        $this->assertSame('rate_limit', $record['context']['provider_error_code']);
+        $this->assertNull($record['context']['provider_error_param']);
+    }
+
+    public function test_provider_http_500_logs_structured_error_metadata(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $handler = $this->getStderrTestHandler();
+
+        Http::fake([
+            '*/chat/completions' => Http::response([
+                'error' => [
+                    'message' => 'Internal server error.',
+                    'type' => 'server_error',
+                    'code' => 'internal_error',
+                ],
+            ], 500),
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.fallback', true);
+
+        $records = $handler->getRecords();
+        $matching = array_filter($records, fn ($r) => $r['message'] === 'Assistant provider returned HTTP error.');
+        $this->assertCount(1, $matching);
+        $record = $matching[array_key_first($matching)];
+        $this->assertSame(500, $record['context']['http_status']);
+        $this->assertSame('server_error', $record['context']['provider_error_type']);
+        $this->assertSame('internal_error', $record['context']['provider_error_code']);
+        $this->assertNull($record['context']['provider_error_param']);
+    }
+
+    public function test_provider_malformed_error_response_logs_safely(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $handler = $this->getStderrTestHandler();
+
+        Http::fake([
+            '*/chat/completions' => Http::response('not json', 400),
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.fallback', true);
+
+        $records = $handler->getRecords();
+        $matching = array_filter($records, fn ($r) => $r['message'] === 'Assistant provider returned HTTP error.');
+        $this->assertCount(1, $matching);
+        $record = $matching[array_key_first($matching)];
+        $this->assertSame(400, $record['context']['http_status']);
+        $this->assertNull($record['context']['provider_error_type']);
+        $this->assertNull($record['context']['provider_error_code']);
+        $this->assertNull($record['context']['provider_error_param']);
+    }
+
+    public function test_provider_error_missing_metadata_fields_handled_safely(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $handler = $this->getStderrTestHandler();
+
+        Http::fake([
+            '*/chat/completions' => Http::response([
+                'error' => [
+                    'message' => 'Invalid API key.',
+                    'type' => 'auth_error',
+                ],
+            ], 400),
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.fallback', true);
+
+        $records = $handler->getRecords();
+        $matching = array_filter($records, fn ($r) => $r['message'] === 'Assistant provider returned HTTP error.');
+        $this->assertCount(1, $matching);
+        $record = $matching[array_key_first($matching)];
+        $this->assertSame(400, $record['context']['http_status']);
+        $this->assertSame('auth_error', $record['context']['provider_error_type']);
+        $this->assertNull($record['context']['provider_error_code']);
+        $this->assertNull($record['context']['provider_error_param']);
+    }
+
+    public function test_provider_error_message_never_logged(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $handler = $this->getStderrTestHandler();
+
+        Http::fake([
+            '*/chat/completions' => Http::response([
+                'error' => [
+                    'message' => 'This is a sensitive error message with API key sk-12345...',
+                    'type' => 'invalid_request_error',
+                ],
+            ], 400),
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.fallback', true);
+
+        $records = $handler->getRecords();
+        $matching = array_filter($records, fn ($r) => $r['message'] === 'Assistant provider returned HTTP error.');
+        $this->assertCount(1, $matching);
+        $record = $matching[array_key_first($matching)];
+        $this->assertArrayNotHasKey('error_message', $record['context']);
+        $this->assertArrayNotHasKey('message', $record['context']);
+        $this->assertArrayNotHasKey('provider_error_message', $record['context']);
+        $this->assertArrayNotHasKey('raw_response', $record['context']);
+        $this->assertArrayNotHasKey('response_body', $record['context']);
     }
 
     public function test_rate_limiting_works(): void

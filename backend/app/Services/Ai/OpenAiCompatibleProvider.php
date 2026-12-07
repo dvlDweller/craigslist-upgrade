@@ -4,6 +4,7 @@ namespace App\Services\Ai;
 
 use App\Contracts\AiProvider;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class OpenAiCompatibleProvider implements AiProvider
@@ -75,9 +76,25 @@ class OpenAiCompatibleProvider implements AiProvider
             ]);
 
         if ($response->failed()) {
+            $status = $response->status();
+            $errorData = $response->json('error');
+            $errorType = is_string($errorData['type'] ?? null) ? substr($errorData['type'], 0, 64) : null;
+            $errorCode = is_string($errorData['code'] ?? null) ? substr($errorData['code'], 0, 64) : null;
+            $errorParam = is_string($errorData['param'] ?? null) ? substr($errorData['param'], 0, 128) : null;
+
+            Log::channel('stderr')->error(
+                'Assistant provider returned HTTP error.',
+                [
+                    'http_status' => $status,
+                    'provider_error_type' => $errorType,
+                    'provider_error_code' => $errorCode,
+                    'provider_error_param' => $errorParam,
+                ]
+            );
+
             throw new RuntimeException(
                 'Assistant provider request failed.',
-                $response->status()
+                $status
             );
         }
 
