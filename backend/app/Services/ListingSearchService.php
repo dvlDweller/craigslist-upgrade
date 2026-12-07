@@ -65,8 +65,17 @@ class ListingSearchService
 
         if ($search !== null && $search !== '') {
             $query->where(function (Builder $query) use ($search): void {
-                $query->where('title', 'like', "%{$search}%")
-                    ->orWhere('description', 'like', "%{$search}%");
+                $first = true;
+                foreach ($this->searchVariants($search) as $variant) {
+                    if ($first) {
+                        $query->where('title', 'like', "%{$variant}%")
+                            ->orWhere('description', 'like', "%{$variant}%");
+                        $first = false;
+                    } else {
+                        $query->orWhere('title', 'like', "%{$variant}%")
+                            ->orWhere('description', 'like', "%{$variant}%");
+                    }
+                }
             });
         }
 
@@ -106,5 +115,26 @@ class ListingSearchService
         $page = (int) ($filters['page'] ?? 1);
 
         return $query->paginate($perPage, ['*'], 'page', $page);
+    }
+
+    /**
+     * Generate plural/singular variants of a search term so that, for example,
+     * "laptops" matches a listing titled "Used Laptop".
+     *
+     * @return array<int, string>
+     */
+    private function searchVariants(string $search): array
+    {
+        $variants = [$search];
+
+        if (strlen($search) > 3 && substr($search, -1) === 's') {
+            $variants[] = substr($search, 0, -1);
+        }
+
+        if (strlen($search) > 2 && substr($search, -1) !== 's') {
+            $variants[] = $search.'s';
+        }
+
+        return array_unique($variants);
     }
 }

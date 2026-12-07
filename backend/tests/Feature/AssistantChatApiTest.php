@@ -1891,4 +1891,214 @@ class AssistantChatApiTest extends TestCase
         $this->assertTrue($ctx['filters']['include_sold']);
         $this->assertSame(['budget'], $ctx['pending']);
     }
+
+    public function test_plural_query_matches_singular_listing_title(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $category = Category::create(['name' => 'Electronics', 'slug' => 'electronics', 'is_active' => true]);
+        $listing = $this->createListing([
+            'category' => $category,
+            'title' => 'Used Laptop',
+            'description' => 'A gently used laptop computer.',
+        ]);
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => 'laptops',
+            'category_slug' => 'electronics',
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => true,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => 'Here are laptops.',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Show me laptops with any budget',
+        ]);
+
+        $response->assertOk();
+        $this->assertFalse($response->json('data.clarification.required'));
+        $listingIds = collect($response->json('data.listings'))->pluck('id')->all();
+        $this->assertContains($listing->id, $listingIds);
+    }
+
+    public function test_plural_query_matches_singular_listing_description(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $category = Category::create(['name' => 'Electronics', 'slug' => 'electronics', 'is_active' => true]);
+        $listing = $this->createListing([
+            'category' => $category,
+            'title' => 'Used Computer',
+            'description' => 'A powerful laptop for gaming and work.',
+        ]);
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => 'laptops',
+            'category_slug' => 'electronics',
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => true,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => 'Here are laptops.',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Show me laptops with any budget',
+        ]);
+
+        $response->assertOk();
+        $this->assertFalse($response->json('data.clarification.required'));
+        $listingIds = collect($response->json('data.listings'))->pluck('id')->all();
+        $this->assertContains($listing->id, $listingIds);
+    }
+
+    public function test_singular_query_matches_plural_listing_title(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $category = Category::create(['name' => 'Electronics', 'slug' => 'electronics', 'is_active' => true]);
+        $listing = $this->createListing([
+            'category' => $category,
+            'title' => 'Laptops for sale',
+        ]);
+
+        $this->fakeProvider([
+            'intent' => 'search_listings',
+            'query' => 'laptop',
+            'category_slug' => 'electronics',
+            'municipality' => null,
+            'barangay' => null,
+            'min_price' => null,
+            'max_price' => null,
+            'price_type' => null,
+            'any_budget' => true,
+            'sort' => 'newest',
+            'limit' => 8,
+            'include_sold' => false,
+            'reply' => 'Here are laptops.',
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Show me a laptop with any budget',
+        ]);
+
+        $response->assertOk();
+        $this->assertFalse($response->json('data.clarification.required'));
+        $listingIds = collect($response->json('data.listings'))->pluck('id')->all();
+        $this->assertContains($listing->id, $listingIds);
+    }
+
+    public function test_sold_laptop_clarification_flow_production_shaped(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $electronics = Category::create(['name' => 'Electronics', 'slug' => 'electronics', 'is_active' => true]);
+        $computers = Category::create([
+            'name' => 'Computers & Accessories',
+            'slug' => 'computers-accessories',
+            'parent_id' => $electronics->id,
+            'is_active' => true,
+        ]);
+        $active = $this->createListing([
+            'category' => $computers,
+            'title' => 'Gaming Laptop',
+            'municipality' => 'Naga City',
+        ]);
+        $sold = $this->createListing([
+            'category' => $computers,
+            'title' => 'Used Laptop',
+            'municipality' => 'Naga City',
+            'status' => Listing::STATUS_SOLD,
+        ]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                if ($call === 1) {
+                    return Http::response([
+                        'choices' => [
+                            [
+                                'message' => [
+                                    'content' => json_encode($this->searchIntent([
+                                        'query' => 'laptops',
+                                        'category_slug' => 'computers-accessories',
+                                        'include_sold' => true,
+                                        'reply' => 'What is your budget?',
+                                    ])),
+                                ],
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                return Http::response([
+                    'choices' => [
+                        [
+                            'message' => [
+                                'content' => json_encode([
+                                    'intent' => 'clarify',
+                                    'query' => null,
+                                    'category_slug' => null,
+                                    'municipality' => null,
+                                    'barangay' => null,
+                                    'min_price' => null,
+                                    'max_price' => null,
+                                    'price_type' => null,
+                                    'any_budget' => false,
+                                    'sort' => 'newest',
+                                    'limit' => 8,
+                                    'include_sold' => false,
+                                    'reply' => 'Could you please specify what you are looking for?',
+                                ])],
+                        ],
+                    ],
+                ], 200);
+            },
+        ]);
+
+        $first = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Show me sold laptops',
+        ]);
+        $first->assertOk();
+        $this->assertTrue($first->json('data.clarification.required'));
+        $this->assertSame(['budget'], $first->json('data.clarification.missing'));
+        $ctx = $first->json('data.conversation_context');
+        $this->assertSame('laptops', $ctx['filters']['q']);
+        $this->assertSame('computers-accessories', $ctx['filters']['category']);
+        $this->assertTrue($ctx['filters']['include_sold']);
+        $this->assertSame(['budget'], $ctx['pending']);
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Any budget',
+            'context' => $ctx,
+        ]);
+
+        $second->assertOk();
+        $this->assertFalse($second->json('data.clarification.required'));
+        $this->assertSame('laptops', $second->json('data.applied_filters.q'));
+        $this->assertSame('computers-accessories', $second->json('data.applied_filters.category'));
+        $this->assertNull($second->json('data.conversation_context'));
+        $this->assertNotSame('Could you please specify what you are looking for?', $second->json('data.reply'));
+
+        $listingIds = collect($second->json('data.listings'))->pluck('id')->all();
+        $soldIds = collect($second->json('data.sold_listings'))->pluck('id')->all();
+        $this->assertContains($active->id, $listingIds);
+        $this->assertContains($sold->id, $soldIds);
+    }
 }
