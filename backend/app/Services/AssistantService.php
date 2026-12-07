@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Contracts\AiProvider;
 use App\Models\Category;
 use App\Models\Listing;
+use Illuminate\Support\Facades\Log;
 
 class AssistantService
 {
@@ -62,7 +63,17 @@ class AssistantService
 
         try {
             $rawIntent = $this->provider->extractIntent($message, $providerContext);
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::channel('stderr')->error(
+                'Assistant provider failed to extract intent.',
+                [
+                    'exception_class' => $e::class,
+                    'exception_code' => (int) $e->getCode(),
+                    'message_length' => strlen($message),
+                    'has_context' => $context !== [],
+                ]
+            );
+
             return $this->fallbackResponse($message);
         }
 

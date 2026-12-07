@@ -75,7 +75,10 @@ class OpenAiCompatibleProvider implements AiProvider
             ]);
 
         if ($response->failed()) {
-            throw new RuntimeException('Assistant provider request failed.');
+            throw new RuntimeException(
+                'Assistant provider request failed.',
+                $response->status()
+            );
         }
 
         $content = $response->json('choices.0.message.content');

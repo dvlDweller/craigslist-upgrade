@@ -8,6 +8,9 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Mockery;
+use Psr\Log\LoggerInterface;
 use Tests\TestCase;
 
 class AssistantChatApiTest extends TestCase
@@ -623,6 +626,100 @@ class AssistantChatApiTest extends TestCase
 
         $response->assertOk();
         $this->assertSame([], $response->json('data.listings'));
+    }
+
+    public function test_provider_http_429_logs_exception_code(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $stderrLogger = Mockery::mock(LoggerInterface::class);
+        $stderrLogger->shouldReceive('error')->once()->withArgs(function ($message, $context) {
+            return $message === 'Assistant provider failed to extract intent.'
+                && $context['exception_code'] === 429;
+        });
+
+        Log::shouldReceive('channel')->with('stderr')->andReturn($stderrLogger);
+
+        Http::fake([
+            '*/chat/completions' => Http::response([], 429),
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.fallback', true);
+    }
+
+    public function test_provider_http_500_logs_exception_code(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $stderrLogger = Mockery::mock(LoggerInterface::class);
+        $stderrLogger->shouldReceive('error')->once()->withArgs(function ($message, $context) {
+            return $message === 'Assistant provider failed to extract intent.'
+                && $context['exception_code'] === 500;
+        });
+
+        Log::shouldReceive('channel')->with('stderr')->andReturn($stderrLogger);
+
+        Http::fake([
+            '*/chat/completions' => Http::response([], 500),
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.fallback', true);
+    }
+
+    public function test_provider_connection_failure_logs_exception_class(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $stderrLogger = Mockery::mock(LoggerInterface::class);
+        $stderrLogger->shouldReceive('error')->once()->withArgs(function ($message, $context) {
+            return $message === 'Assistant provider failed to extract intent.'
+                && $context['exception_class'] === ConnectionException::class;
+        });
+
+        Log::shouldReceive('channel')->with('stderr')->andReturn($stderrLogger);
+
+        Http::fake([
+            '*/chat/completions' => function () {
+                throw new ConnectionException('Timed out.');
+            },
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.fallback', true);
+    }
+
+    public function test_diagnostic_log_context_contains_only_approved_keys(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $stderrLogger = Mockery::mock(LoggerInterface::class);
+        $stderrLogger->shouldReceive('error')->once()->withArgs(function ($message, $context) {
+            return $message === 'Assistant provider failed to extract intent.'
+                && array_keys($context) === ['exception_class', 'exception_code', 'message_length', 'has_context']
+                && ! array_key_exists('api_key', $context)
+                && ! array_key_exists('base_url', $context)
+                && ! array_key_exists('prompt', $context)
+                && ! array_key_exists('message', $context);
+        });
+
+        Log::shouldReceive('channel')->with('stderr')->andReturn($stderrLogger);
+
+        Http::fake([
+            '*/chat/completions' => Http::response([], 500),
+        ]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'bike']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.fallback', true);
     }
 
     public function test_rate_limiting_works(): void
