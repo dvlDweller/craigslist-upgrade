@@ -1760,4 +1760,135 @@ class AssistantChatApiTest extends TestCase
         $this->assertContains($listing->id, $ids);
         $this->assertEmpty($response->json('data.sold_listings'));
     }
+
+    public function test_sold_search_continues_after_budget_clarification_answered(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $category = Category::create(['name' => 'Electronics', 'slug' => 'electronics', 'is_active' => true]);
+        $active = $this->createListing([
+            'category' => $category,
+            'title' => 'Gaming Laptop',
+            'municipality' => 'Naga City',
+        ]);
+        $sold = $this->createListing([
+            'category' => $category,
+            'title' => 'Used Laptop',
+            'municipality' => 'Naga City',
+            'status' => Listing::STATUS_SOLD,
+        ]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                if ($call === 1) {
+                    return Http::response([
+                        'choices' => [
+                            [
+                                'message' => [
+                                    'content' => json_encode($this->searchIntent([
+                                        'query' => 'laptop',
+                                        'category_slug' => 'electronics',
+                                        'include_sold' => true,
+                                        'reply' => 'What is your budget?',
+                                    ])),
+                                ],
+                            ],
+                        ],
+                    ], 200);
+                }
+
+                return Http::response([
+                    'choices' => [
+                        [
+                            'message' => [
+                                'content' => json_encode([
+                                    'intent' => 'clarify',
+                                    'query' => null,
+                                    'category_slug' => null,
+                                    'municipality' => null,
+                                    'barangay' => null,
+                                    'min_price' => null,
+                                    'max_price' => null,
+                                    'price_type' => null,
+                                    'any_budget' => false,
+                                    'sort' => 'newest',
+                                    'limit' => 8,
+                                    'include_sold' => false,
+                                    'reply' => 'Could you please specify what you are looking for?',
+                                ])],
+                        ],
+                    ]], 200);
+            },
+        ]);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'Show me sold laptops']);
+        $first->assertOk();
+        $this->assertTrue($first->json('data.clarification.required'));
+        $this->assertSame(['budget'], $first->json('data.clarification.missing'));
+        $ctx = $first->json('data.conversation_context');
+        $this->assertSame('laptop', $ctx['filters']['q']);
+        $this->assertSame('electronics', $ctx['filters']['category']);
+        $this->assertTrue($ctx['filters']['include_sold']);
+        $this->assertSame(['budget'], $ctx['pending']);
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Any budget',
+            'context' => $ctx,
+        ]);
+
+        $second->assertOk();
+        $this->assertFalse($second->json('data.clarification.required'));
+        $this->assertSame('laptop', $second->json('data.applied_filters.q'));
+        $this->assertSame('electronics', $second->json('data.applied_filters.category'));
+        $this->assertNull($second->json('data.conversation_context'));
+        $this->assertNotSame('Could you please specify what you are looking for?', $second->json('data.reply'));
+
+        $listingIds = collect($second->json('data.listings'))->pluck('id')->all();
+        $soldIds = collect($second->json('data.sold_listings'))->pluck('id')->all();
+        $this->assertContains($active->id, $listingIds);
+        $this->assertContains($sold->id, $soldIds);
+    }
+
+    public function test_unanswered_budget_clarification_preserves_context(): void
+    {
+        config(['assistant.api_key' => 'test-key']);
+
+        $category = Category::create(['name' => 'Electronics', 'slug' => 'electronics', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Gaming Laptop', 'municipality' => 'Naga City']);
+
+        $this->fakeProvider(array_merge($this->searchIntent([
+            'query' => 'laptop',
+            'category_slug' => 'electronics',
+            'include_sold' => true,
+            'reply' => 'What is your budget?',
+        ])));
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'Show me sold laptops']);
+        $first->assertOk();
+        $ctx = $first->json('data.conversation_context');
+        $this->assertSame(['budget'], $ctx['pending']);
+
+        $this->fakeProvider(array_merge($this->searchIntent([
+            'intent' => 'clarify',
+            'reply' => 'Tell me more about what you need?',
+        ])));
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'What do you recommend?',
+            'context' => $ctx,
+        ]);
+
+        $second->assertOk();
+        $this->assertTrue($second->json('data.clarification.required'));
+        $this->assertSame(['budget'], $second->json('data.clarification.missing'));
+        $this->assertSame('What\'s your budget in Philippine pesos? You can also say any budget.', $second->json('data.reply'));
+        $ctx = $second->json('data.conversation_context');
+        $this->assertSame('laptop', $ctx['filters']['q']);
+        $this->assertSame('electronics', $ctx['filters']['category']);
+        $this->assertTrue($ctx['filters']['include_sold']);
+        $this->assertSame(['budget'], $ctx['pending']);
+    }
 }

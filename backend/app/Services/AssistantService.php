@@ -143,6 +143,30 @@ class AssistantService
 
         $mergedIncludeSold = $soldRequested;
 
+        // Deterministic clarification resolution: do not depend exclusively on the AI
+        // provider to decide whether a short answer (for example "Any budget") resolves
+        // a pending clarification. When every pending field is answered by the current
+        // turn, continue the existing search even if the provider labels the reply as
+        // "clarify" and returns a misleading clarification message.
+        $categoryResolved = $categorySlug !== null || $query !== null;
+        $budgetResolved = $minPrice !== null
+            || $maxPrice !== null
+            || $priceType === 'free'
+            || $anyBudget;
+        $municipalityResolved = $municipality !== null;
+        $barangayResolved = $barangay !== null;
+
+        $allPendingAnswered = ! empty($pending)
+            && (! in_array('category', $pending, true) || $categoryResolved)
+            && (! in_array('budget', $pending, true) || $budgetResolved)
+            && (! in_array('municipality', $pending, true) || $municipalityResolved)
+            && (! in_array('barangay', $pending, true) || $barangayResolved);
+
+        if ($intent !== 'search_listings' && $allPendingAnswered) {
+            $intent = 'search_listings';
+            $reply = '';
+        }
+
         if (! $isIndependentSearch && ! empty($pending)) {
             if ($mergedCategory === null) {
                 $mergedCategory = $contextFilters['category'] ?? null;
