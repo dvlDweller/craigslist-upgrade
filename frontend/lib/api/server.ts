@@ -13,6 +13,9 @@ import type {
   PaginatedResponse,
 } from "@/lib/api/types";
 
+// Render can take longer to respond after the API has been idle.
+const SERVER_API_TIMEOUT_MS = 30_000;
+
 function getServerApiBaseUrl(): string {
   if (/^https?:\/\//i.test(API_BASE_URL)) {
     return new URL(API_BASE_URL).toString().replace(/\/$/, "");
@@ -46,6 +49,7 @@ export async function getServerCategories(): Promise<Category[]> {
   const response = await apiFetchWithBase<ApiResponse<Category[]>>(
     getServerApiBaseUrl(),
     "categories",
+    { signal: AbortSignal.timeout(SERVER_API_TIMEOUT_MS) },
   );
   return response.data;
 }
@@ -56,6 +60,7 @@ export function getServerListings(
   return apiFetchWithBase<PaginatedResponse<Listing>>(
     getServerApiBaseUrl(),
     getListingsPath(filters),
+    { signal: AbortSignal.timeout(SERVER_API_TIMEOUT_MS) },
   );
 }
 
@@ -65,6 +70,7 @@ export async function getServerListingById(
   const response = await apiFetchWithBase<ApiResponse<ListingDetail>>(
     getServerApiBaseUrl(),
     getListingByIdPath(id),
+    { signal: AbortSignal.timeout(SERVER_API_TIMEOUT_MS) },
   );
   return response.data;
 }
