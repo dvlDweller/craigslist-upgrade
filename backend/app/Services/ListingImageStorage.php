@@ -81,9 +81,14 @@ class ListingImageStorage
         $config = config('filesystems.disks.cloudinary', []);
 
         return new Cloudinary([
-            'cloud_name' => $config['cloud_name'] ?? env('CLOUDINARY_CLOUD_NAME'),
-            'api_key' => $config['api_key'] ?? env('CLOUDINARY_API_KEY'),
-            'api_secret' => $config['api_secret'] ?? env('CLOUDINARY_API_SECRET'),
+            'cloud' => [
+                'cloud_name' => $config['cloud_name'] ?? env('CLOUDINARY_CLOUD_NAME'),
+                'api_key' => $config['api_key'] ?? env('CLOUDINARY_API_KEY'),
+                'api_secret' => $config['api_secret'] ?? env('CLOUDINARY_API_SECRET'),
+            ],
+            'url' => [
+                'secure' => true,
+            ],
         ]);
     }
 }

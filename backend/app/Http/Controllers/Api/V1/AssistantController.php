@@ -17,6 +17,7 @@ class AssistantController extends Controller
                 'data' => [
                     'reply' => 'The marketplace assistant is currently unavailable.',
                     'listings' => [],
+                    'sold_listings' => [],
                     'applied_filters' => [
                         'q' => null,
                         'category' => null,
@@ -27,6 +28,11 @@ class AssistantController extends Controller
                         'price_type' => null,
                         'sort' => 'newest',
                     ],
+                    'clarification' => [
+                        'required' => false,
+                        'missing' => [],
+                    ],
+                    'conversation_context' => null,
                     'fallback' => true,
                     'meta' => [
                         'total' => 0,

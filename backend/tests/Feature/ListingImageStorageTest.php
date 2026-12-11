@@ -87,6 +87,25 @@ class ListingImageStorageTest extends TestCase
         Storage::disk('public')->assertExists($path);
     }
 
+    public function test_cloudinary_url_generation_uses_real_sdk_constructor(): void
+    {
+        config([
+            'filesystems.listing_images_disk' => 'cloudinary',
+            'filesystems.disks.cloudinary' => [
+                'cloud_name' => 'test-cloud',
+                'api_key' => 'test-key',
+                'api_secret' => 'test-secret',
+            ],
+        ]);
+
+        $service = new ListingImageStorage;
+
+        $url = $service->url('listings/1/test-image');
+
+        $this->assertStringStartsWith('https://', $url);
+        $this->assertStringContainsString('test-cloud', $url);
+    }
+
     protected function tearDown(): void
     {
         Mockery::close();

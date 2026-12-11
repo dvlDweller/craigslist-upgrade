@@ -2947,4 +2947,30 @@ class AssistantChatApiTest extends TestCase
         $this->assertContains($refrigerator->id, $listingIds);
         $this->assertNotContains($laptop->id, $listingIds);
     }
+
+    public function test_disabled_assistant_returns_full_contract(): void
+    {
+        config(['assistant.enabled' => false]);
+
+        $response = $this->postJson('/api/v1/assistant/chat', ['message' => 'hello']);
+
+        $response->assertStatus(503);
+        $response->assertJsonStructure([
+            'data' => [
+                'reply',
+                'listings',
+                'sold_listings',
+                'applied_filters',
+                'clarification' => ['required', 'missing'],
+                'conversation_context',
+                'fallback',
+                'meta',
+            ],
+        ]);
+        $this->assertSame([], $response->json('data.sold_listings'));
+        $this->assertFalse($response->json('data.clarification.required'));
+        $this->assertSame([], $response->json('data.clarification.missing'));
+        $this->assertNull($response->json('data.conversation_context'));
+        $this->assertTrue($response->json('data.fallback'));
+    }
 }
