@@ -61,20 +61,66 @@ class AssistantService
             'context' => $contextFilters,
         ];
 
-        try {
-            $rawIntent = $this->provider->extractIntent($message, $providerContext);
-        } catch (\Throwable $e) {
-            Log::channel('stderr')->error(
-                'Assistant provider failed to extract intent.',
-                [
-                    'exception_class' => $e::class,
-                    'exception_code' => (int) $e->getCode(),
-                    'message_length' => strlen($message),
-                    'has_context' => $context !== [],
-                ]
-            );
+        $limit = 8;
 
-            return $this->fallbackResponse($message);
+        $pendingResolution = $this->resolvePendingClarifications($message, $pending, $approvedCategories);
+
+        if ($pendingResolution['resolved'] === true) {
+            $contextFilters = array_merge($contextFilters, $pendingResolution['filters']);
+            $pending = $pendingResolution['pending'];
+            $rawIntent = $this->buildIntentFromFilters($contextFilters, $pending);
+        } elseif ($pendingResolution['resolved'] === 'partial') {
+            $contextFilters = array_merge($contextFilters, $pendingResolution['filters']);
+            $pending = $pendingResolution['pending'];
+            $reply = $pendingResolution['reply'] ?? $this->clarificationReply($pending);
+
+            return [
+                'reply' => $reply,
+                'listings' => collect(),
+                'sold_listings' => collect(),
+                'applied_filters' => $this->appliedFilters(
+                    $contextFilters['q'] ?? null,
+                    $contextFilters['category'] ?? null,
+                    $contextFilters['municipality'] ?? null,
+                    $contextFilters['barangay'] ?? null,
+                    $contextFilters['min_price'] ?? null,
+                    $contextFilters['max_price'] ?? null,
+                    $contextFilters['price_type'] ?? null,
+                    $contextFilters['sort'] ?? 'newest',
+                ),
+                'clarification' => [
+                    'required' => true,
+                    'missing' => $pending,
+                ],
+                'conversation_context' => [
+                    'filters' => $contextFilters,
+                    'pending' => $pending,
+                ],
+                'fallback' => false,
+                'meta' => [
+                    'total' => 0,
+                    'per_page' => $limit,
+                    'current_page' => 1,
+                ],
+            ];
+        }
+
+        if ($pendingResolution['resolved'] === false) {
+            try {
+                $rawIntent = $this->provider->extractIntent($message, $providerContext);
+            } catch (\Throwable $e) {
+                Log::channel('stderr')->error(
+                    'Assistant provider failed to extract intent.',
+                    [
+                        'exception_class' => $e::class,
+                        'exception_code' => (int) $e->getCode(),
+                        'message_length' => strlen($message),
+                        'has_context' => $context !== [],
+                    ]
+                );
+
+                return $this->fallbackResponse($message);
+            }
         }
 
         $intent = in_array($rawIntent['intent'] ?? null, ['search_listings', 'clarify', 'unsupported'], true)
@@ -92,7 +138,10 @@ class AssistantService
         $priceType = $this->approvedValue($rawIntent['price_type'] ?? null, ['fixed', 'free', 'contact']);
         $sort = $this->approvedValue($rawIntent['sort'] ?? null, ['newest', 'price_asc', 'price_desc']) ?? 'newest';
         // The provider's flag is advisory: only explicit user wording may relax the budget gate.
-        $anyBudget = $this->hasExplicitAnyBudgetIntent($message);
+        // Also preserve any_budget from resolved context, since short answers like "Laptops"
+        // or "10000" do not contain budget wording but should keep a previously set any_budget.
+        $anyBudget = $this->hasExplicitAnyBudgetIntent($message)
+            || ($contextFilters['any_budget'] ?? false) === true;
         $minPrice = $this->numericOrNull($rawIntent['min_price'] ?? null);
         $maxPrice = $this->numericOrNull($rawIntent['max_price'] ?? null);
 
@@ -479,6 +528,8 @@ class AssistantService
     {
         $categoryQuestion = 'What kind of item are you looking for? You can name a category or describe it.';
         $budgetQuestion = "What's your budget in Philippine pesos? You can also say any budget.";
+        $municipalityQuestion = 'Which municipality are you searching in?';
+        $barangayQuestion = 'Which barangay are you searching in?';
 
         if (in_array('category', $missing, true) && in_array('budget', $missing, true)) {
             return 'What kind of item are you looking for, and what\'s your budget in Philippine pesos? You can also say any budget.';
@@ -486,6 +537,18 @@ class AssistantService
 
         if (in_array('category', $missing, true)) {
             return $categoryQuestion;
+        }
+
+        if (in_array('budget', $missing, true)) {
+            return $budgetQuestion;
+        }
+
+        if (in_array('municipality', $missing, true)) {
+            return $municipalityQuestion;
+        }
+
+        if (in_array('barangay', $missing, true)) {
+            return $barangayQuestion;
         }
 
         return $budgetQuestion;
@@ -682,5 +745,175 @@ class AssistantService
             'any_budget' => $anyBudget,
             'include_sold' => $includeSold === true,
         ];
+    }
+
+    /**
+     * Attempt to deterministically resolve pending clarifications from a short
+     * user answer, avoiding an unnecessary AI provider call.
+     *
+     * @param  array<string>  $pending
+     * @param  array<string, mixed>  $contextFilters
+     * @param  array<string>  $approvedCategories
+     * @return array{
+     *     resolved: bool|string,
+     *     filters: array<string, mixed>,
+     *     pending: array<string>,
+     *     reply: string|null,
+     * }
+     */
+    private function resolvePendingClarifications(
+        string $message,
+        array $pending,
+        array $approvedCategories
+    ): array {
+        $normalized = trim($message);
+        $resolvedFilters = [];
+        $remainingPending = $pending;
+
+        $categoryPending = in_array('category', $pending, true);
+        $budgetPending = in_array('budget', $pending, true);
+
+        if ($categoryPending) {
+            $matchedCategory = $this->matchCategory($normalized, $approvedCategories);
+            if ($matchedCategory !== null) {
+                $resolvedFilters['category'] = $matchedCategory;
+                $remainingPending = array_values(array_filter($remainingPending, fn ($f) => $f !== 'category'));
+            }
+        }
+
+        if ($budgetPending) {
+            $parsedBudget = $this->parseBudget($normalized);
+            if ($parsedBudget !== null) {
+                $resolvedFilters['max_price'] = $parsedBudget;
+                $remainingPending = array_values(array_filter($remainingPending, fn ($f) => $f !== 'budget'));
+            }
+        }
+
+        if ($resolvedFilters === []) {
+            return ['resolved' => false, 'filters' => [], 'pending' => $pending, 'reply' => null];
+        }
+
+        if ($remainingPending === []) {
+            return ['resolved' => true, 'filters' => $resolvedFilters, 'pending' => [], 'reply' => null];
+        }
+
+        return [
+            'resolved' => 'partial',
+            'filters' => $resolvedFilters,
+            'pending' => $remainingPending,
+            'reply' => $this->clarificationReply($remainingPending),
+        ];
+    }
+
+    /**
+     * Build a search intent array from resolved filters, reusing the existing
+     * pipeline without calling the AI provider.
+     *
+     * @param  array<string, mixed>  $contextFilters
+     * @param  array<string>  $pending
+     * @return array<string, mixed>
+     */
+    private function buildIntentFromFilters(array $contextFilters, array $pending): array
+    {
+        $anyBudget = ($contextFilters['any_budget'] ?? false) === true;
+
+        return [
+            'intent' => empty($pending) ? 'search_listings' : 'clarify',
+            'query' => $contextFilters['q'] ?? null,
+            'category_slug' => $contextFilters['category'] ?? null,
+            'municipality' => $contextFilters['municipality'] ?? null,
+            'barangay' => $contextFilters['barangay'] ?? null,
+            'min_price' => $contextFilters['min_price'] ?? null,
+            'max_price' => $contextFilters['max_price'] ?? null,
+            'price_type' => $contextFilters['price_type'] ?? null,
+            'any_budget' => $anyBudget,
+            'sort' => $contextFilters['sort'] ?? 'newest',
+            'limit' => 8,
+            'include_sold' => ($contextFilters['include_sold'] ?? false) === true,
+            'reply' => '',
+        ];
+    }
+
+    /**
+     * Match a user answer against active categories by slug, name, or unique
+     * whole-word substring. Returns null when no confident match exists.
+     *
+     * @param  array<string>  $approvedCategories
+     */
+    private function matchCategory(string $answer, array $approvedCategories): ?string
+    {
+        $categories = Category::query()
+            ->where('is_active', true)
+            ->whereIn('slug', $approvedCategories)
+            ->get(['id', 'name', 'slug', 'parent_id']);
+
+        $lowerAnswer = strtolower($answer);
+
+        // Exact slug match.
+        foreach ($categories as $category) {
+            if (strtolower($category->slug) === $lowerAnswer) {
+                return $category->slug;
+            }
+        }
+
+        // Exact name match.
+        foreach ($categories as $category) {
+            if (strtolower($category->name) === $lowerAnswer) {
+                return $category->slug;
+            }
+        }
+
+        // Unique whole-word match against name or slug.
+        $matches = [];
+        $pattern = '/\b'.preg_quote($lowerAnswer, '/').'\b/i';
+        foreach ($categories as $category) {
+            if (preg_match($pattern, $category->name) === 1 || preg_match($pattern, $category->slug) === 1) {
+                $matches[] = $category->slug;
+            }
+        }
+
+        $uniqueMatches = array_unique($matches);
+        if (count($uniqueMatches) === 1) {
+            return $uniqueMatches[0];
+        }
+
+        return null;
+    }
+
+    /**
+     * Parse a short budget answer into a positive max price.
+     *
+     * Handles "10000", "₱10,000", "PHP 10000", "10,000 pesos", "10k".
+     * Returns null for zero, negative, or non-numeric answers.
+     */
+    private function parseBudget(string $answer): ?float
+    {
+        $normalized = strtolower(trim($answer));
+
+        // Strip currency codes and words first (before removing whitespace/commas).
+        $normalized = preg_replace('/\b(php|pesos?|peso)\b/i', '', $normalized);
+        // Then strip currency symbols, whitespace, and commas.
+        $normalized = preg_replace('/[₱\s,]/', '', $normalized);
+        $normalized = trim($normalized);
+
+        if ($normalized === '') {
+            return null;
+        }
+
+        // Handle "10k" multiplier.
+        if (preg_match('/^(\d+(?:\.\d+)?)k$/', $normalized, $m)) {
+            $value = (float) $m[1] * 1000;
+
+            return $value > 0 && is_finite($value) ? $value : null;
+        }
+
+        // Must be a plain positive number.
+        if (! preg_match('/^\d+(?:\.\d+)?$/', $normalized)) {
+            return null;
+        }
+
+        $value = (float) $normalized;
+
+        return $value > 0 && is_finite($value) ? $value : null;
     }
 }

@@ -2386,4 +2386,565 @@ class AssistantChatApiTest extends TestCase
         $this->assertContains($active->id, $listingIds);
         $this->assertContains($sold->id, $soldIds);
     }
+
+    public function test_appliances_resolves_uniquely_to_home_appliances_without_provider_call(): void
+    {
+        $homeLiving = Category::create(['name' => 'Home & Living', 'slug' => 'home-living', 'is_active' => true]);
+        $appliances = Category::create([
+            'name' => 'Home Appliances',
+            'slug' => 'home-appliances',
+            'parent_id' => $homeLiving->id,
+            'is_active' => true,
+        ]);
+        $this->createListing(['category' => $appliances, 'title' => 'Refrigerator', 'price' => 5000]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find an actual active listing']);
+        $first->assertOk();
+        $this->assertTrue($first->json('data.clarification.required'));
+        $this->assertSame(['category', 'budget'], $first->json('data.clarification.missing'));
+        $ctx = $first->json('data.conversation_context');
+
+        // Turn 2: "appliances" should resolve category without provider call.
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'appliances',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for short category answer.');
+        $this->assertTrue($second->json('data.clarification.required'));
+        $this->assertSame(['budget'], $second->json('data.clarification.missing'));
+        $this->assertSame('home-appliances', $second->json('data.conversation_context.filters.category'));
+        $this->assertSame(['budget'], $second->json('data.conversation_context.pending'));
+        $this->assertFalse($second->json('data.fallback'));
+    }
+
+    public function test_exact_home_appliances_name_resolves_category(): void
+    {
+        $homeLiving = Category::create(['name' => 'Home & Living', 'slug' => 'home-living', 'is_active' => true]);
+        $appliances = Category::create([
+            'name' => 'Home Appliances',
+            'slug' => 'home-appliances',
+            'parent_id' => $homeLiving->id,
+            'is_active' => true,
+        ]);
+        $this->createListing(['category' => $appliances, 'title' => 'Refrigerator', 'price' => 5000]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find an actual active listing']);
+        $ctx = $first->json('data.conversation_context');
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'Home Appliances',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for exact category name.');
+        $this->assertSame('home-appliances', $second->json('data.conversation_context.filters.category'));
+        $this->assertSame(['budget'], $second->json('data.conversation_context.pending'));
+    }
+
+    public function test_invalid_category_does_not_become_arbitrary_filter(): void
+    {
+        $this->createListing(['title' => 'Bike', 'price' => 100]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find something']);
+        $ctx = $first->json('data.conversation_context');
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'nonexistent-category-xyz',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(2, $call, 'Invalid category should fall through to provider.');
+        $this->assertTrue($second->json('data.clarification.required'));
+    }
+
+    public function test_ambiguous_category_falls_through_to_provider(): void
+    {
+        Category::create(['name' => 'Home Appliances', 'slug' => 'home-appliances', 'is_active' => true]);
+        Category::create(['name' => 'Home Audio', 'slug' => 'home-audio', 'is_active' => true]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find something']);
+        $ctx = $first->json('data.conversation_context');
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'home',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(2, $call, 'Ambiguous category should fall through to provider.');
+        $this->assertTrue($second->json('data.clarification.required'));
+        $this->assertNull($second->json('data.applied_filters.category'));
+        $this->assertNull($second->json('data.conversation_context.filters.category'));
+    }
+
+    public function test_10000_resolves_to_max_price_without_provider_call(): void
+    {
+        $category = Category::create(['name' => 'Appliances', 'slug' => 'appliances', 'is_active' => true]);
+        $fan = $this->createListing(['category' => $category, 'title' => 'Fan', 'price' => 5000]);
+        $this->createListing(['category' => $category, 'title' => 'AC', 'price' => 15000]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find an actual active listing']);
+        $ctx = $first->json('data.conversation_context');
+
+        // Set category in context manually to simulate resolved category.
+        $ctx['filters']['category'] = 'appliances';
+        $ctx['pending'] = ['budget'];
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => '10000',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for numeric budget answer.');
+        $this->assertFalse($second->json('data.clarification.required'));
+        $this->assertSame(10000, $second->json('data.applied_filters.max_price'));
+        $this->assertNull($second->json('data.conversation_context'));
+        $listingIds = collect($second->json('data.listings'))->pluck('id')->all();
+        $this->assertContains($fan->id, $listingIds);
+    }
+
+    public function test_peso_formatted_budget_resolves_correctly(): void
+    {
+        $category = Category::create(['name' => 'Appliances', 'slug' => 'appliances', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Fan', 'price' => 5000]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find an actual active listing']);
+        $ctx = $first->json('data.conversation_context');
+        $ctx['filters']['category'] = 'appliances';
+        $ctx['pending'] = ['budget'];
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => '₱10,000',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for peso-formatted budget.');
+        $this->assertFalse($second->json('data.clarification.required'));
+        $this->assertSame(10000, $second->json('data.applied_filters.max_price'));
+    }
+
+    public function test_ten_k_resolves_to_max_price(): void
+    {
+        $category = Category::create(['name' => 'Appliances', 'slug' => 'appliances', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Fan', 'price' => 5000]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find an actual active listing']);
+        $ctx = $first->json('data.conversation_context');
+        $ctx['filters']['category'] = 'appliances';
+        $ctx['pending'] = ['budget'];
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => '10k',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for 10k budget.');
+        $this->assertFalse($second->json('data.clarification.required'));
+        $this->assertSame(10000, $second->json('data.applied_filters.max_price'));
+    }
+
+    public function test_php_prefixed_budget_resolves_correctly(): void
+    {
+        $category = Category::create(['name' => 'Appliances', 'slug' => 'appliances', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Fan', 'price' => 5000]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find an actual active listing']);
+        $ctx = $first->json('data.conversation_context');
+        $ctx['filters']['category'] = 'appliances';
+        $ctx['pending'] = ['budget'];
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'PHP 10000',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for PHP-prefixed budget.');
+        $this->assertFalse($second->json('data.clarification.required'));
+        $this->assertSame(10000, $second->json('data.applied_filters.max_price'));
+    }
+
+    public function test_pesos_suffixed_budget_resolves_correctly(): void
+    {
+        $category = Category::create(['name' => 'Appliances', 'slug' => 'appliances', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Fan', 'price' => 5000]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find an actual active listing']);
+        $ctx = $first->json('data.conversation_context');
+        $ctx['filters']['category'] = 'appliances';
+        $ctx['pending'] = ['budget'];
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => '10,000 pesos',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for pesos-suffixed budget.');
+        $this->assertFalse($second->json('data.clarification.required'));
+        $this->assertSame(10000, $second->json('data.applied_filters.max_price'));
+    }
+
+    public function test_municipality_remains_pending_after_category_resolution(): void
+    {
+        $homeLiving = Category::create(['name' => 'Home & Living', 'slug' => 'home-living', 'is_active' => true]);
+        $appliances = Category::create([
+            'name' => 'Home Appliances',
+            'slug' => 'home-appliances',
+            'parent_id' => $homeLiving->id,
+            'is_active' => true,
+        ]);
+        $this->createListing(['category' => $appliances, 'title' => 'Refrigerator', 'price' => 5000]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find an actual active listing']);
+        $ctx = $first->json('data.conversation_context');
+        $ctx['filters']['pending'] = null;
+        $ctx['pending'] = ['category', 'municipality'];
+        unset($ctx['filters']['municipality']);
+        $ctx['filters']['category'] = null;
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'appliances',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for category answer.');
+        $this->assertTrue($second->json('data.clarification.required'));
+        $this->assertSame('home-appliances', $second->json('data.conversation_context.filters.category'));
+        $this->assertSame(['municipality'], $second->json('data.conversation_context.pending'));
+        $this->assertStringContainsString('Which municipality', $second->json('data.reply'));
+    }
+
+    public function test_barangay_remains_pending_after_category_resolution(): void
+    {
+        $homeLiving = Category::create(['name' => 'Home & Living', 'slug' => 'home-living', 'is_active' => true]);
+        $appliances = Category::create([
+            'name' => 'Home Appliances',
+            'slug' => 'home-appliances',
+            'parent_id' => $homeLiving->id,
+            'is_active' => true,
+        ]);
+        $this->createListing(['category' => $appliances, 'title' => 'Refrigerator', 'price' => 5000]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find an actual active listing']);
+        $ctx = $first->json('data.conversation_context');
+        $ctx['filters']['municipality'] = 'Naga City';
+        $ctx['pending'] = ['category', 'barangay'];
+        $ctx['filters']['category'] = null;
+        unset($ctx['filters']['barangay']);
+
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'appliances',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for category answer.');
+        $this->assertTrue($second->json('data.clarification.required'));
+        $this->assertSame('home-appliances', $second->json('data.conversation_context.filters.category'));
+        $this->assertSame('Naga City', $second->json('data.conversation_context.filters.municipality'));
+        $this->assertSame(['barangay'], $second->json('data.conversation_context.pending'));
+        $this->assertStringContainsString('Which barangay', $second->json('data.reply'));
+    }
+
+    public function test_zero_and_negative_budget_do_not_resolve(): void
+    {
+        $category = Category::create(['name' => 'Bikes', 'slug' => 'bikes', 'is_active' => true]);
+        $this->createListing(['category' => $category, 'title' => 'Bike', 'price' => 100]);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find something']);
+        $ctx = $first->json('data.conversation_context');
+        $ctx['filters']['category'] = 'bikes';
+        $ctx['pending'] = ['budget'];
+
+        foreach (['0', '-100', 'abc'] as $budget) {
+            $second = $this->postJson('/api/v1/assistant/chat', [
+                'message' => $budget,
+                'context' => $ctx,
+            ]);
+            $second->assertOk();
+            $this->assertTrue($second->json('data.clarification.required'));
+            $this->assertSame(['budget'], $second->json('data.clarification.missing'));
+        }
+        $this->assertSame(4, $call, 'Invalid budgets should fall through to provider each time.');
+    }
+
+    public function test_full_conversation_skips_provider_on_follow_ups(): void
+    {
+        $homeLiving = Category::create(['name' => 'Home & Living', 'slug' => 'home-living', 'is_active' => true]);
+        $appliances = Category::create([
+            'name' => 'Home Appliances',
+            'slug' => 'home-appliances',
+            'parent_id' => $homeLiving->id,
+            'is_active' => true,
+        ]);
+        $electronics = Category::create(['name' => 'Electronics', 'slug' => 'electronics', 'is_active' => true]);
+        $refrigerator = $this->createListing(['category' => $appliances, 'title' => 'Refrigerator', 'price' => 5000, 'municipality' => 'Naga City']);
+        $laptop = $this->createListing(['category' => $electronics, 'title' => 'Laptop', 'price' => 20000, 'municipality' => 'Naga City']);
+        $this->createListing(['category' => $appliances, 'title' => 'Expensive AC', 'price' => 20000, 'municipality' => 'Naga City']);
+
+        $call = 0;
+        Http::fake([
+            '*/chat/completions' => function () use (&$call) {
+                $call++;
+
+                return Http::response([
+                    'choices' => [[
+                        'message' => ['content' => json_encode($this->searchIntent([
+                            'query' => null,
+                            'category_slug' => null,
+                            'any_budget' => true,
+                        ]))],
+                    ]],
+                ], 200);
+            },
+        ]);
+        config(['assistant.api_key' => 'test-key']);
+
+        // Turn 1: Initial search → provider called once, asks for category + budget.
+        $first = $this->postJson('/api/v1/assistant/chat', ['message' => 'find an actual active listing']);
+        $first->assertOk();
+        $this->assertSame(1, $call);
+        $this->assertTrue($first->json('data.clarification.required'));
+        $this->assertSame(['category', 'budget'], $first->json('data.clarification.missing'));
+        $ctx = $first->json('data.conversation_context');
+
+        // Turn 2: "appliances" → no provider call, asks for budget only.
+        $second = $this->postJson('/api/v1/assistant/chat', [
+            'message' => 'appliances',
+            'context' => $ctx,
+        ]);
+        $second->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for category answer.');
+        $this->assertTrue($second->json('data.clarification.required'));
+        $this->assertSame(['budget'], $second->json('data.clarification.missing'));
+        $this->assertSame('home-appliances', $second->json('data.conversation_context.filters.category'));
+
+        // Turn 3: "10000" → no provider call, returns matching active listing.
+        $third = $this->postJson('/api/v1/assistant/chat', [
+            'message' => '10000',
+            'context' => $second->json('data.conversation_context'),
+        ]);
+        $third->assertOk();
+        $this->assertSame(1, $call, 'Provider should not be called for budget answer.');
+        $this->assertFalse($third->json('data.clarification.required'));
+        $this->assertNull($third->json('data.conversation_context'));
+        $this->assertSame(10000, $third->json('data.applied_filters.max_price'));
+        $listingIds = collect($third->json('data.listings'))->pluck('id')->all();
+        $this->assertContains($refrigerator->id, $listingIds);
+        $this->assertNotContains($laptop->id, $listingIds);
+    }
 }
