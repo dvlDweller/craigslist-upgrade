@@ -28,7 +28,17 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
 
 For Server Components, the client uses an absolute backend URL from the server-only `MARKETPLACE_API_PROXY_ORIGIN`; this avoids passing relative paths to Node fetch. Browser requests continue to use the same-origin rewrite.
 
-For Vercel Preview with the same-origin proxy, set `NEXT_PUBLIC_API_URL=/api/v1` and `MARKETPLACE_API_PROXY_ORIGIN` to the backend origin. The origin must not include a path, query, or fragment. Cookie-based Sanctum authentication also requires the backend to trust the Preview origin and issue session/CSRF cookies that the Preview hostname can use.
+### Vercel Preview and Sanctum
+
+- Set `NEXT_PUBLIC_API_URL=/api/v1` and `MARKETPLACE_API_PROXY_ORIGIN=https://craigslist-upgrade-api.onrender.com` in the Vercel Preview environment. Use the bare backend origin with no path, query, or fragment. Set values through the deployment dashboard.
+- Keep the approved frontend hostname in the deployment record. Add that exact hostname, without a scheme or path, to the comma-separated `SANCTUM_STATEFUL_DOMAINS` setting on Render. Recheck the entry when the approved host changes. Keep rotating URLs and environment files out of source control.
+- On the approved frontend host, verify that the same-origin `/sanctum/csrf-cookie` request sets a readable `XSRF-TOKEN` and a session cookie usable on that host. Sign in, reload, perform an authenticated seller action, and sign out. Verify the seller page requires sign-in afterward.
+
+### BiliBuddy integration
+
+[Backend PR #13](https://github.com/dvlDweller/craigslist-upgrade/pull/13) provides `POST /api/v1/assistant/chat`. Merge it before [frontend PR #12](https://github.com/dvlDweller/craigslist-upgrade/pull/12) and verify that the intended Render deployment serves the route.
+
+On the intended Vercel deployment, open Browse Listings and ask BiliBuddy for a known active listing's category, municipality, and a budget that includes it. Confirm that the same-origin chat request returns HTTP 200, the reply and results match the request, and a result opens the correct listing. In a new chat, omit a detail, then supply it when prompted and verify that the earlier criteria still apply. Record the frontend and Render deployment revisions with the result.
 
 ## Learn More
 

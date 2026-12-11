@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import MainContainer from "@/components/layout/main-container";
 import AssistantChat from "@/components/assistant/assistant-chat";
 import CategoryBrowser from "@/components/listings/category-browser";
@@ -5,12 +6,8 @@ import ListingFilters from "@/components/listings/listing-filters";
 import ListingGrid from "@/components/listings/listing-grid";
 import ListingPagination from "@/components/listings/listing-pagination";
 import { getServerCategories, getServerListings } from "@/lib/api/server";
-import type {
-  Category,
-  Listing,
-  PaginatedResponse,
-  PriceType,
-} from "@/lib/api/types";
+import type { ListingQuery } from "@/lib/api/listings";
+import type { PriceType } from "@/lib/api/types";
 
 type SearchParams = {
   [key: string]: string | string[] | undefined;
@@ -57,34 +54,16 @@ export default async function ListingsPage({
   const min = minPrice !== "" ? Number(minPrice) : undefined;
   const max = maxPrice !== "" ? Number(maxPrice) : undefined;
 
-  let listingsData: PaginatedResponse<Listing> | null = null;
-  let categories: Category[] = [];
-  let listingsError = false;
-  let categoriesError = false;
-
-  try {
-    listingsData = await getServerListings({
-      q,
-      category,
-      municipality,
-      min_price:
-        min !== undefined && Number.isFinite(min) ? min : undefined,
-      max_price:
-        max !== undefined && Number.isFinite(max) ? max : undefined,
-      price_type: validPriceType,
-      sort: validSort,
-      page,
-    });
-  } catch {
-    listingsError = true;
-  }
-
-  try {
-    categories = await getServerCategories();
-  } catch {
-    categoriesError = true;
-    categories = [];
-  }
+  const filters: ListingQuery = {
+    q,
+    category,
+    municipality,
+    min_price: min !== undefined && Number.isFinite(min) ? min : undefined,
+    max_price: max !== undefined && Number.isFinite(max) ? max : undefined,
+    price_type: validPriceType,
+    sort: validSort,
+    page,
+  };
 
   const queryParams = new URLSearchParams();
 
@@ -114,13 +93,9 @@ export default async function ListingsPage({
 
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-4">
         <aside className="space-y-6 lg:col-span-1">
-          {categoriesError ? (
-            <p role="status" className="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">Categories are temporarily unavailable.</p>
-          ) : <CategoryBrowser
-            categories={categories}
-            selectedCategory={category}
-            queryString={currentQueryString}
-          />}
+          <Suspense fallback={<p role="status">Loading categories…</p>}>
+            <CategoriesSection category={category} queryString={currentQueryString} />
+          </Suspense>
 
           <ListingFilters
             q={q}
@@ -136,34 +111,41 @@ export default async function ListingsPage({
         <div className="space-y-8 lg:col-span-3">
           <AssistantChat />
 
-          {listingsError ? (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center">
-              <h2 className="font-semibold text-red-800">
-                Unable to load listings
-              </h2>
-              <p className="mt-2 text-sm text-red-700">
-                Please check your connection and try again later.
-              </p>
-            </div>
-          ) : (
-            <>
-              <p className="text-sm text-gray-500">
-                {listingsData?.meta.total ?? 0} listings found
-              </p>
-
-              <ListingGrid listings={listingsData?.data ?? []} />
-
-              {listingsData && (
-                <ListingPagination
-                  currentPage={listingsData.meta.current_page}
-                  lastPage={listingsData.meta.last_page}
-                  queryString={currentQueryString}
-                />
-              )}
-            </>
-          )}
+          <Suspense key={queryParams.toString() + ":" + page} fallback={<p role="status">Loading listings…</p>}>
+            <ListingsSection filters={filters} queryString={currentQueryString} />
+          </Suspense>
         </div>
       </div>
     </MainContainer>
+  );
+}
+
+async function CategoriesSection({ category, queryString }: { category: string; queryString: string }) {
+  const categories = await getServerCategories().catch(() => null);
+  if (!categories) {
+    return <p role="status" className="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">Categories are temporarily unavailable.</p>;
+  }
+  return <CategoryBrowser categories={categories} selectedCategory={category} queryString={queryString} />;
+}
+
+async function ListingsSection({ filters, queryString }: { filters: ListingQuery; queryString: string }) {
+  let listings;
+  try {
+    listings = await getServerListings(filters);
+  } catch {
+    return (
+      <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center">
+        <h2 className="font-semibold text-red-800">Unable to load listings</h2>
+        <p className="mt-2 text-sm text-red-700">Please check your connection and try again later.</p>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <p className="text-sm text-gray-500">{listings.meta.total} listings found</p>
+      <ListingGrid listings={listings.data} />
+      <ListingPagination currentPage={listings.meta.current_page} lastPage={listings.meta.last_page} queryString={queryString} />
+    </>
   );
 }

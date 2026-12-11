@@ -12,8 +12,9 @@ export interface SellerListingInput {
   barangay?: string | null;
 }
 
-export async function getSellerListings(): Promise<PaginatedResponse<Listing>> {
-  return apiFetch("seller/listings", { credentials: "include" });
+export async function getSellerListings(page = 1, perPage = 15): Promise<PaginatedResponse<Listing>> {
+  const query = new URLSearchParams({ page: String(page), per_page: String(perPage) });
+  return apiFetch(`seller/listings?${query}`, { credentials: "include" });
 }
 
 export async function getSellerListing(id: string): Promise<ListingDetail> {
